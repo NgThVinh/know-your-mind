@@ -1,8 +1,11 @@
 import pytest
 
 from kym.model.attribute import Attribute
+from kym.model.cell import Cell
+from kym.model.enums import CellState
 from kym.model.object import Object
 from kym.model.prior import Prior
+from kym.model.provenance import Provenance
 from kym.storage.memory import InMemoryStore
 
 
@@ -53,3 +56,33 @@ def test_get_priors_returns_seeded_priors() -> None:
 def test_get_priors_defaults_to_empty_dict() -> None:
     store = _store()
     assert store.get_priors() == {}
+
+
+def test_get_cell_absent_returns_ignorance_prior_never_raises() -> None:
+    store = _store()
+    cell = store.get_cell("o1", "a1")
+    assert cell.confidence() == 0.0
+    assert cell.state() is CellState.UNOBSERVED
+
+
+def test_put_cell_then_get_cell_round_trips_counts_and_provenance() -> None:
+    store = _store()
+    prov = Provenance(source="seed", value="yes", weight=3.0)
+    original = Cell(counts={"yes": 3.0}, provenance=[prov])
+    store.put_cell("o1", "a1", original)
+    retrieved = store.get_cell("o1", "a1")
+    assert retrieved.counts == {"yes": 3.0}
+    assert retrieved.provenance == [prov]
+
+
+def test_put_cell_overwrites_not_merges() -> None:
+    store = _store()
+    store.put_cell("o1", "a1", Cell(counts={"yes": 1.0}))
+    store.put_cell("o1", "a1", Cell(counts={"no": 5.0}))
+    assert store.get_cell("o1", "a1").counts == {"no": 5.0}
+
+
+def test_get_cell_is_scoped_per_object_and_attribute() -> None:
+    store = _store()
+    store.put_cell("o1", "a1", Cell(counts={"yes": 1.0}))
+    assert store.get_cell("o2", "a1").confidence() == 0.0
