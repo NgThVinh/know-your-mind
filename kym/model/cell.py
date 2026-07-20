@@ -1,0 +1,43 @@
+from dataclasses import dataclass, field
+
+from kym.model.enums import CellState
+from kym.model.provenance import Provenance
+
+# ponytail: state() thresholds are tunable. They derive CellState from the count
+# vector ALONE (a Cell does not know the prior). The prior shape they implicitly
+# reference is pinned in 1.1 (prior-on-read) and 1.5 (floor epsilon); revisit
+# these defaults once those land.
+NA_VALUE = "not_applicable"
+NA_DOMINANCE = 0.5
+MIN_CONFIDENCE_OBSERVED = 1.0
+
+
+@dataclass
+class Cell:
+    """A single (object, attribute) Dirichlet count cell.
+
+    Stores raw counts per value plus an audit trail of provenance. The mean of
+    the counts is the probability; the total is the confidence. State is derived
+    from the count vector alone. See architecture.md sections 2 and 3 (stores
+    counts, not parameterizations).
+    """
+
+    counts: dict[str, float] = field(default_factory=dict)
+    provenance: list[Provenance] = field(default_factory=list)
+
+    def mean(self, value: str) -> float:
+        total = self.confidence()
+        if not total:
+            return 0.0
+        return self.counts.get(value, 0.0) / total
+
+    def confidence(self) -> float:
+        return sum(self.counts.values())
+
+    def state(self) -> CellState:
+        # Order matters: NA dominance is checked first (architecture.md section 2).
+        if self.mean(NA_VALUE) >= NA_DOMINANCE:
+            return CellState.NOT_APPLICABLE
+        if self.confidence() <= MIN_CONFIDENCE_OBSERVED:
+            return CellState.UNOBSERVED
+        return CellState.OBSERVED
