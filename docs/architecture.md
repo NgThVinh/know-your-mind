@@ -148,18 +148,34 @@ class NaiveBayesKernel(InferenceKernel):
     #                     (match/mismatch/hedge/unknown/N-A)
     # init_belief:    normalized dict over candidates from priors (prior_weight × prevalence)
     # update:         posterior(o) ∝ belief(o) · Σ_v mean(o,v)·likelihood(v, answer)  → renormalize
-    # information_gain: expected entropy reduction over the object distribution (incl. N/A outcome)
+    # information_gain: IG = H(belief) − Σ_v P[v]·H(belief|v), outer sum over attribute.VALUE_SPACE
+    #                   (incl. "not_applicable"), NOT the response scale. P[v]=Σ_o belief(o)·mean(o,v)
+    #                   (auto-normalized); skip v with P[v]=0. See note below.
     # result:         KernelResult(ranked=sorted desc, is_normalized=True)
     # is_conclusive:  top > confidence_threshold   (belief-based only; exhaustion is the engine's job, §5)
     # advise_pruning: keep objects with belief ≥ prune_floor · max(belief)   (safe: mutually exclusive)
     # summarize:      {"ranked": [(object_id, prob), …], "top": (object_id, prob)}
     #
-    # ctor: NaiveBayesKernel(likelihood: LikelihoodModel, config: NaiveBayesConfig)   — see §11
-    #       confidence_threshold / prune_floor are the KERNEL's config, not the engine's.
+    # ctor: NaiveBayesKernel(store: KnowledgeStore, likelihood: LikelihoodModel, config: NaiveBayesConfig)
+    #       — see §11. `store` is required: every method that reads mean(o,v) needs it, and no
+    #       InferenceKernel method signature carries a store or cell, so the kernel must hold one.
+    #       confidence_threshold / prune_floor / prior_floor are the KERNEL's config, not the engine's.
 ```
 
 > Heavier kernels (noisy-OR / QMR-DT) are **Phase 2** and live in a separate `kym_kernels/`
 > package so their cost and assumptions never enter the core.
+
+> **IG alphabet (why value_space, not the response scale).** `information_gain` marginalizes over
+> the attribute's `value_space` — the object's *true* values — using `P[v] = Σ_o belief(o)·mean(o,v)`,
+> which is automatically a valid distribution (`mean` sums to 1 over `value_space`). It does **not**
+> marginalize over the graded `SoftLikelihood` scale, for three reasons: (1) selection wants how the
+> attribute's *value* partitions candidates — world structure — whereas the graded scale is
+> *reporting noise* that belongs in `update`; (2) the raw `SoftLikelihood` is unnormalized per value
+> (`L(v,"unknown")=1.0 ∀v`), so feeding it into the outer sum would make `Σ P ≠ 1` and break the
+> formula; (3) it wouldn't change the argmax anyway — `P("unknown")` is a value-independent constant
+> identical across attributes. Consequence, stated plainly: **IG ranges over `value_space` (faithful);
+> `update` ranges over the response scale (soft).** Same `mean(o,v)` cells, two alphabets, two
+> questions ("value of asking" vs "trust in the answer received") — no inconsistency.
 
 ---
 
@@ -444,6 +460,8 @@ class LearnerConfig:
 class NaiveBayesConfig:                        # kernel-owned config, NOT engine config
     confidence_threshold: float = 0.9         # is_conclusive: stop when top belief exceeds this
     prune_floor: float = 1e-4                 # advise_pruning: drop objects below floor · max
+    prior_floor: float = 1e-6                 # init_belief: floor for missing/zero/negative priors
+                                               #   (invariant §8.4 — a candidate must never start at 0)
 ```
 
 Notes:
@@ -454,4 +472,6 @@ Notes:
   a domain's schema), so they must serialize. No lambdas in preconditions.
 - `SoftLikelihood`'s "unknown ⇒ 1.0 everywhere" is what makes a *don't-know* answer contribute no
   evidence, and "N/A under a definite answer ⇒ strong mismatch" is what lets the N/A outcome keep
-  the likelihood honest (invariant §8.4 stays intact — mismatch is small, never 0).
+  the likelihood honest (invariant §8.4 stays intact — mismatch is small, never 0). Note this model
+  is an **`update`-time** concern; `information_gain` does not use it (it marginalizes over
+  `value_space` via `mean`, see §4.1).
