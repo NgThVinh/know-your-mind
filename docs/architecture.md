@@ -11,13 +11,14 @@ safety, data pipelines, and the agent layer are **out of scope** here (Phase 2 �
 ```mermaid
 flowchart LR
   subgraph model["kym/model"]
-    OBJ[Object]; ATTR[Attribute]; CELL[Cell]; PRI[Prior]; PROV[Provenance]
+    OBJ[Object]; ATTR[Attribute]; CELL[Cell]; PRI[Prior]; PROV[Provenance]; ENUM[enums]; PRED[Predicate]
   end
   subgraph storage["kym/storage"]
     KS[KnowledgeStore]; MEM[InMemoryStore]
   end
   subgraph kernel["kym/kernel"]
     BASE["base: InferenceKernel · BeliefState · KernelResult"]
+    LIK["likelihood: LikelihoodModel"]
     NB["naive_bayes: NaiveBayesKernel (default)"]
   end
   subgraph engine["kym/engine"]
@@ -56,6 +57,13 @@ class Cell:        counts: dict[str, float]; provenance: list[Provenance]
                    def state() -> CellState                 # OBSERVED | NOT_APPLICABLE | UNOBSERVED
 class Provenance:  source: str; value: str; weight: float; obs_id: str | None; ts: float
 class Prior:       object_id: str; weight: float; strata: dict | None
+class CellState(Enum): OBSERVED; NOT_APPLICABLE; UNOBSERVED
+class Predicate:   # declarative, serializable gating condition over the answer history
+                   clauses: list[tuple[str, set[str]]]      # AND of (attribute_id, allowed answer values)
+                   def evaluate(self, answers: Mapping[str, str]) -> bool
+                   #   True iff every clause's attribute was answered with a value in its allowed set.
+                   #   Empty clauses ⇒ always eligible. Declarative (data, not a lambda) so it
+                   #   round-trips through seed.json / storage.
 ```
 
 Three cell states, all derived from one count vector:
@@ -114,13 +122,16 @@ class InferenceKernel(ABC):
     def update(self, belief: BeliefState, attribute_id: str, answer: str) -> BeliefState
     def information_gain(self, attribute_id: str, belief: BeliefState) -> float
     def result(self, belief: BeliefState) -> KernelResult
-    def should_stop(self, belief: BeliefState) -> tuple[bool, str]
+    def is_conclusive(self, belief: BeliefState) -> tuple[bool, str]   # belief-based stop ONLY (not exhaustion)
     def advise_pruning(self, belief: BeliefState) -> set[str] | None
+    def summarize(self, belief: BeliefState) -> dict                   # debug-facing: opaque belief → plain dict
 ```
 
 > **No `parameterize` / `KernelParams` on the seam.** Turning stored counts into whatever a kernel's
 > math needs is an *internal* per-kernel step whose output never leaves the kernel — the engine
-> calls only the six methods above. There is therefore no shared params type to define. Each kernel
+> calls only `init_belief` / `update` / `information_gain` / `result` / `is_conclusive` /
+> `advise_pruning` (and `debug/` calls `summarize`). There is therefore no shared params type to
+> define. Each kernel
 > parameterizes privately (typically inside `init_belief`, once over the candidate set): the default
 > NB kernel reads `cell.mean(value)` directly and needs no params type at all; a heavier kernel
 > (Phase 2 noisy-OR) defines its own concrete `NoisyORParams`. This keeps invariant §8.3
@@ -139,8 +150,12 @@ class NaiveBayesKernel(InferenceKernel):
     # update:         posterior(o) ∝ belief(o) · Σ_v mean(o,v)·likelihood(v, answer)  → renormalize
     # information_gain: expected entropy reduction over the object distribution (incl. N/A outcome)
     # result:         KernelResult(ranked=sorted desc, is_normalized=True)
-    # should_stop:    top > threshold OR no eligible attributes
-    # advise_pruning: keep objects with belief ≥ floor · max(belief)   (safe: mutually exclusive)
+    # is_conclusive:  top > confidence_threshold   (belief-based only; exhaustion is the engine's job, §5)
+    # advise_pruning: keep objects with belief ≥ prune_floor · max(belief)   (safe: mutually exclusive)
+    # summarize:      {"ranked": [(object_id, prob), …], "top": (object_id, prob)}
+    #
+    # ctor: NaiveBayesKernel(likelihood: LikelihoodModel, config: NaiveBayesConfig)   — see §11
+    #       confidence_threshold / prune_floor are the KERNEL's config, not the engine's.
 ```
 
 > Heavier kernels (noisy-OR / QMR-DT) are **Phase 2** and live in a separate `kym_kernels/`
@@ -151,33 +166,44 @@ class NaiveBayesKernel(InferenceKernel):
 ## 5. Engine (`kym/engine`) — kernel-agnostic orchestration
 
 ```python
+class SessionMode(Enum): GUESS; RECOMMEND; LEARN
+
 class Session:
-    mode: SessionMode                 # GUESS | RECOMMEND | LEARN
+    mode: SessionMode
     belief: BeliefState               # OPAQUE — never inspected by the engine
     answers: dict[str, str]           # attribute_id -> answer   (drives gating)
     asked: set[str]
     live: set[str]                    # updated from kernel.advise_pruning
 
 class InferenceEngine:
-    def __init__(self, store, kernel: InferenceKernel, gating: GatingPolicy, config)
-    def start_session(self, mode, candidate_filter=None) -> Session
+    def __init__(self, store, kernel: InferenceKernel, gating: GatingPolicy, config: EngineConfig)
+    def start_session(self, mode: SessionMode, candidate_filter: set[str] | None = None) -> Session
     def eligible_attributes(self, s) -> list[Attribute]       # gating on answer history only
     def select_question(self, s) -> Attribute | None          # argmax kernel.information_gain
     def apply_answer(self, s, attribute_id, answer) -> Session
         # record answer/asked → belief = kernel.update(...) → live = kernel.advise_pruning(...) or live
-    def should_stop(self, s) -> tuple[bool, str]              # delegates to kernel
+    def should_stop(self, s) -> tuple[bool, str]
+        # AUTHORITY over ending. Composes two independently-owned conditions:
+        #   ok, why = kernel.is_conclusive(s.belief)         # belief-based (kernel's data)
+        #   if ok: return True, why                          # e.g. "confident" / "differential_stable"
+        #   if not self.eligible_attributes(s): return True, "exhausted"   # gating (engine's data)
+        #   return False, ""
     def result(self, s) -> KernelResult                       # delegates to kernel
 ```
 
 - Holds **one** kernel, injected at construction. Swapping = constructing with a different kernel.
 - **Gating** uses only `answers` (answer history) — kernel-agnostic — so it stays clean in the core.
+- **Stopping is split by ownership.** The kernel's `is_conclusive` judges only the *belief* (its
+  data); the engine's `should_stop` judges *ending* by OR-ing that verdict with **exhaustion**
+  (`eligible_attributes` empty — the engine's data). The kernel never sees the attribute list, so
+  the loop always tests `engine.should_stop`, never `kernel.is_conclusive` directly.
 
 ### 5.1 Session loop
 
 ```mermaid
 flowchart TD
   A["start_session(mode)"] --> B["kernel.init_belief(candidates, priors)"]
-  B --> C{"should_stop? (kernel)"}
+  B --> C{"engine.should_stop?<br/>(kernel.is_conclusive OR exhausted)"}
   C -- yes --> R["kernel.result"]
   C -- no --> D["eligible_attributes (gating: answer history)"]
   D --> E["select_question = argmax kernel.information_gain"]
@@ -199,12 +225,12 @@ class LearningPolicy:
     gameplay_writable_kinds: set[AttributeKind] | None   # None = all kinds writable
 
 class Learner:
-    def __init__(self, store, policy: LearningPolicy, config)
+    def __init__(self, store, policy: LearningPolicy, config: LearnerConfig)
     def update_cell(self, object_id, attribute_id, value, weight, source, obs_id=None)
         # dedup(obs_id) → materialize-if-absent → forget(counts *= γ per kind) → add(weight)
         # → floor(ε) → append provenance
         # POLICY GATE: gameplay writes to locked cells / non-writable kinds are skipped
-    def record_session(self, session, outcome)
+    def record_session(self, session: Session, outcome: SessionOutcome)
     def retract_source(self, source)                     # subtract a source's contributions
     def seed(self, source: SeedSource, default_weight: float = 1.0)   # bulk ingest — see §10
 
@@ -252,7 +278,8 @@ hook so `snapshot` can serialize an opaque `BeliefState` without the debugger re
 ## 8. Invariants (non-negotiable)
 
 1. **BeliefState opacity.** The engine/learning/debug never read inside a `BeliefState`; they only
-   pass it back to the kernel. (Test/lint asserts zero such reads.)
+   pass it back to the kernel (debug obtains a plain dict via `kernel.summarize`). (Test/lint
+   asserts zero such reads.)
 2. **Dependency direction.** apps → kernels → core. The core imports no kernel except the in-core
    default, and no domain. Ever.
 3. **Store counts, not parameterizations.** Persistence holds raw counts; each kernel interprets
@@ -359,3 +386,72 @@ SeedRecord("dengue", "fever", "no",  weight=3,  obs_id="hpo:dengue:fever:neg")
 
 Higher `K` ⇒ a heavier, more confident seed (harder for gameplay to move) — exactly the objective
 vs. experiential weighting discussed for the domain layers.
+
+---
+
+## 11. Config, policy & shared types
+
+The remaining types referenced above, with their homes. Defining these completes the 1.2 freeze —
+no signature in this document references an undefined name.
+
+```python
+# kym/model/enums.py
+class AttributeKind(Enum): OBJECTIVE; EXPERIENTIAL          # (also shown in §2) controls γ
+class CellState(Enum):     OBSERVED; NOT_APPLICABLE; UNOBSERVED    # (also §2)
+class SessionMode(Enum):   GUESS; RECOMMEND; LEARN                 # (also §5)
+class OutcomeStatus(Enum): CONFIRMED; CORRECTED; ACCEPTED; ABANDONED
+
+# kym/types.py
+@dataclass(frozen=True)
+class SessionOutcome:
+    status: OutcomeStatus
+    actual_object_id: str | None = None     # required iff status == CORRECTED (the true answer)
+    #   CONFIRMED  = guess correct        → learn onto the confirmed object
+    #   CORRECTED  = guess wrong          → learn onto actual_object_id (create if new)
+    #   ACCEPTED   = recommend chosen     → light-weight learn onto the choice
+    #   ABANDONED  = user quit            → no learning
+
+# kym/kernel/likelihood.py
+class LikelihoodModel(ABC):
+    def likelihood(self, stored_value: str, answer: str) -> float
+    #   P(user says `answer` | object's true value is `stored_value`). Soft — never 0.
+
+class SoftLikelihood(LikelihoodModel):        # the default
+    #   answer alphabet, binary attrs:  yes · probably_yes · unknown · probably_no · no
+    #   categorical attrs:              answer ∈ value_space, or "unknown"
+    #   match → ~0.85 · mismatch → ~0.15 · hedges → between
+    #   "unknown"                     → 1.0 for every stored_value (contributes no evidence)
+    #   stored_value == "not_applicable" under a definite yes/no answer → strong mismatch
+
+# kym/engine/gating.py
+class GatingPolicy(ABC):
+    def is_eligible(self, attribute: Attribute, answers: Mapping[str, str]) -> bool
+
+class PreconditionGating(GatingPolicy):       # the default
+    #   is_eligible = attribute.precondition is None or attribute.precondition.evaluate(answers)
+
+# kym/config.py
+@dataclass(frozen=True)
+class EngineConfig:
+    max_questions: int | None = None          # hard cap on turns (None = unlimited)
+    learn_injection_rate: float = 0.0         # ε: fraction of turns using LEARN scoring (0 = off)
+
+@dataclass(frozen=True)
+class LearnerConfig:
+    floor: float = 1e-3                       # ε floor per value — guarantees no hard-elimination
+
+@dataclass(frozen=True)
+class NaiveBayesConfig:                        # kernel-owned config, NOT engine config
+    confidence_threshold: float = 0.9         # is_conclusive: stop when top belief exceeds this
+    prune_floor: float = 1e-4                 # advise_pruning: drop objects below floor · max
+```
+
+Notes:
+- `confidence_threshold` and `prune_floor` live with the **kernel**, not the engine — different
+  kernels judge conclusiveness differently (noisy-OR uses differential stability, not a single
+  top). The engine only knows `EngineConfig`.
+- `Predicate` (§2) is declarative on purpose: gating conditions come from data (DDXPlus hierarchy,
+  a domain's schema), so they must serialize. No lambdas in preconditions.
+- `SoftLikelihood`'s "unknown ⇒ 1.0 everywhere" is what makes a *don't-know* answer contribute no
+  evidence, and "N/A under a definite answer ⇒ strong mismatch" is what lets the N/A outcome keep
+  the likelihood honest (invariant §8.4 stays intact — mismatch is small, never 0).
