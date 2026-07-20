@@ -101,3 +101,23 @@ def test_cells_for_attribute_uses_ignorance_prior_for_unmaterialized_objects() -
     assert pairs["o1"].confidence() == 4.0
     assert pairs["o2"].confidence() == 0.0
     assert pairs["o2"].state() is CellState.UNOBSERVED
+
+
+def test_bulk_put_materializes_multiple_cells() -> None:
+    store = _store()
+    store.bulk_put(
+        [
+            ("o1", "a1", Cell(counts={"yes": 2.0})),
+            ("o2", "a1", Cell(counts={"no": 1.0})),
+        ]
+    )
+    assert store.get_cell("o1", "a1").counts == {"yes": 2.0}
+    assert store.get_cell("o2", "a1").counts == {"no": 1.0}
+
+
+def test_bulk_put_is_not_the_dataset_ingestion_path() -> None:
+    # bulk_put is a raw restore: it does not append provenance or apply any
+    # policy gate. A Cell with no provenance round-trips with none.
+    store = _store()
+    store.bulk_put([("o1", "a1", Cell(counts={"yes": 1.0}))])
+    assert store.get_cell("o1", "a1").provenance == []
