@@ -86,3 +86,18 @@ def test_get_cell_is_scoped_per_object_and_attribute() -> None:
     store = _store()
     store.put_cell("o1", "a1", Cell(counts={"yes": 1.0}))
     assert store.get_cell("o2", "a1").confidence() == 0.0
+
+
+def test_cells_for_attribute_yields_one_entry_per_object() -> None:
+    store = _store()
+    pairs = list(store.cells_for_attribute("a1"))
+    assert {object_id for object_id, _ in pairs} == {"o1", "o2"}
+
+
+def test_cells_for_attribute_uses_ignorance_prior_for_unmaterialized_objects() -> None:
+    store = _store()
+    store.put_cell("o1", "a1", Cell(counts={"yes": 4.0}))
+    pairs = dict(store.cells_for_attribute("a1"))
+    assert pairs["o1"].confidence() == 4.0
+    assert pairs["o2"].confidence() == 0.0
+    assert pairs["o2"].state() is CellState.UNOBSERVED
