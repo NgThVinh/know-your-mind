@@ -10,6 +10,10 @@ from kym.storage.base import KnowledgeStore
 class InMemoryStore(KnowledgeStore):
     """Dict-backed KnowledgeStore. Schema is fixed at construction; only
     Cell data mutates afterward via put_cell/bulk_put.
+
+    bulk_put is a raw restore (no provenance logging, no policy gating — that's
+    Learner.seed's job). put_cell/get_cell alias the same Cell object by
+    reference, so callers should not mutate a Cell in place after storing it.
     """
 
     def __init__(

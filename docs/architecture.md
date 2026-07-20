@@ -75,15 +75,15 @@ or is derived from a gating precondition.
 
 ```python
 class KnowledgeStore(ABC):
-    def get_object(id) -> Object
+    def get_object(object_id: str) -> Object
     def list_objects() -> Iterable[Object]
-    def get_attribute(id) -> Attribute
+    def get_attribute(attribute_id: str) -> Attribute
     def list_attributes() -> Iterable[Attribute]
-    def get_cell(object_id, attribute_id) -> Cell        # NEVER None; absent ⇒ ignorance prior
-    def put_cell(cell) -> None                            # materialize on write
-    def cells_for_attribute(attribute_id) -> Iterable[tuple[str, Cell]]
+    def get_cell(object_id: str, attribute_id: str) -> Cell        # NEVER None; absent ⇒ ignorance prior
+    def put_cell(object_id: str, attribute_id: str, cell: Cell) -> None  # materialize on write
+    def cells_for_attribute(attribute_id: str) -> Iterable[tuple[str, Cell]]
     def get_priors() -> dict[str, Prior]
-    def seed_from(source: SeedSource) -> None
+    def bulk_put(cells: Iterable[tuple[str, str, Cell]]) -> None  # raw restore of materialized cells (snapshot reload)
 ```
 
 - **Stores raw counts, not parameterizations.** Kernels parameterize on read. This is what makes
@@ -197,7 +197,7 @@ class Learner:
         # POLICY GATE: gameplay writes to locked cells / non-writable kinds are skipped
     def record_session(self, session, outcome)
     def retract_source(self, source)                     # subtract a source's contributions
-    def seed(self, seed_source, weight, source)          # bulk priors
+    def seed(self, source: SeedSource, default_weight: float = 1.0)   # bulk ingest — see §10
 
 class AmbiguityDetector:
     def detect(self, attribute_id) -> list[str]          # high-count bimodal ⇒ reword question
@@ -275,3 +275,78 @@ repo/
 Phase 2 will add sibling packages (`kym_kernels/noisy_or/`, `kyh_triage/`, `web/`) without
 modifying `kym/`. If that ever requires a core change, the seam was wrong — fix the seam, not the
 core's openness.
+
+---
+
+## 10. `SeedSource` (dataset ingestion)
+
+`SeedSource` is the bulk-ingestion abstraction for getting external data (DDXPlus, HPO,
+GBD-VN, a hand-curated CSV) into the store. The insight that keeps it consistent with everything
+else: **seeding is just bulk learning.** A `SeedSource` yields provenance-tagged count additions;
+`Learner.seed` applies them through the same `update_cell` path, so seeding inherits dedup, the
+γ forgetting rule, the floor ε, provenance logging, and the lock policy for free.
+
+```python
+# kym/storage/seed.py
+@dataclass(frozen=True)
+class SeedRecord:
+    object_id: str
+    attribute_id: str
+    value: str                     # must be in the attribute's value_space (incl. "not_applicable")
+    weight: float | None = None    # per-record pseudo-count; None ⇒ caller's default_weight
+    obs_id: str | None = None      # stable id for dedup / idempotent re-ingest
+
+class SeedSource(ABC):
+    @property
+    @abstractmethod
+    def source_tag(self) -> str: ...          # provenance label, e.g. "SEED:hpo" — the lock keys on this
+    @abstractmethod
+    def iter_records(self) -> Iterable[SeedRecord]: ...   # streamed, so large datasets don't load fully
+```
+
+### Contract
+
+- **`iter_records` streams.** It must not require the whole dataset in memory (DDXPlus/HPO scale).
+- **`source_tag` identifies the source**, not each record. It is what `LearningPolicy.locked_sources`
+  checks, so the tag belongs to the source (a dataset knows what it is). Use `"SEED:<name>"`.
+- **Records emit counts, never parameterizations** (invariant §8.3). A value + a weight (pseudo-count)
+  only. Converting domain "frequency" into counts is the source's job (see example).
+- **Unobserved stays unobserved.** A source emits records only for cells it has evidence about;
+  cells it says nothing about remain at the ignorance prior. To assert structural inapplicability,
+  emit a record with `value="not_applicable"`.
+- **Idempotent re-ingest.** Give each record a stable `obs_id` so re-running an import is a no-op
+  (dedup in `update_cell`). Fixing a bad dataset later is `Learner.retract_source(source_tag)`
+  followed by re-`seed`.
+
+### Canonical path
+
+```python
+def Learner.seed(source: SeedSource, default_weight: float = 1.0) -> None:
+    for r in source.iter_records():
+        self.update_cell(
+            r.object_id, r.attribute_id, r.value,
+            weight=(r.weight if r.weight is not None else default_weight),
+            source=source.source_tag,
+            obs_id=r.obs_id,
+        )
+```
+
+`KnowledgeStore.bulk_put` (§3) is a *different*, lower-level path: raw restore of already-materialized
+cells for snapshot reload. Dataset ingestion always goes through `Learner.seed`, never `bulk_put`,
+so it can never bypass provenance or the lock.
+
+### Example — HPO frequency → counts
+
+HPO gives a frequency per disease–phenotype (e.g. 0.94, or "3/56"). A `SeedSource` turns that into
+pseudo-counts using a confidence scale `K` (how much a full annotation is "worth"):
+
+```python
+# frequency f for (disease, symptom), scale K (e.g. 50):
+#   yes-count = round(f · K),  no-count = round((1 − f) · K)
+# emit one record per non-zero value:
+SeedRecord("dengue", "fever", "yes", weight=47, obs_id="hpo:dengue:fever")   # f≈0.94, K=50
+SeedRecord("dengue", "fever", "no",  weight=3,  obs_id="hpo:dengue:fever:neg")
+```
+
+Higher `K` ⇒ a heavier, more confident seed (harder for gameplay to move) — exactly the objective
+vs. experiential weighting discussed for the domain layers.
