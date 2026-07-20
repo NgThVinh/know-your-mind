@@ -28,8 +28,9 @@ ships inside the core.
 2. **Dependency direction is one-way:** apps → kernels → core. The core imports no domain and no
    kernel except the in-core default. `kernel/base.py` imports only from `model`.
 3. **Store counts, not parameterizations.** Persistence holds raw Dirichlet counts. Kernels
-   parameterize on read (`parameterize`). This is what makes kernel swaps migration-free — do not
-   break it by caching kernel-specific params in storage.
+   interpret counts internally on read (no shared params type on the seam; the default NB kernel
+   reads `cell.mean` directly). This is what makes kernel swaps migration-free — do not break it by
+   caching kernel-specific params in storage.
 4. **Never hard-eliminate a candidate.** Soft evidence only; keep the floor ε so no probability
    hits exactly 0. A wrong answer must be recoverable.
 5. **Prior-on-read.** `get_cell` never returns `None`; an absent cell reads back as the ignorance
@@ -70,14 +71,14 @@ scripts/      toy_seed.py
 - **Naming:** `object`/`attribute`/`cell`/`belief`/`kernel` mean exactly what the architecture doc
   says. Do not overload them.
 
-## Commands
+## Commands (proposed; wire up in Phase 1.0)
 
 ```
-uv run pytest                      # tests
-uv run ty check kym                # type check (must be clean)
-uv run ruff check kym tests        # lint (must be clean)
-uv run ruff format .               # format
-uv run python scripts/toy_seed.py  # end-to-end smoke run on the toy dataset
+pytest                 # tests
+mypy kym               # type check (must be clean)
+ruff check kym tests   # lint (must be clean)
+ruff format .          # format
+python scripts/toy_seed.py   # end-to-end smoke run on the toy dataset
 ```
 
 ## How to extend (the sanctioned extension points)
@@ -96,7 +97,7 @@ core need not change — that is the whole point of the architecture.
 ## Definition of done (Phase 1 tasks)
 
 A change is done when: interfaces match `architecture.md`; the six invariants hold (with a test or
-assertion where feasible); `pytest`/`ty`/`ruff` are clean; and the relevant behavioral test from
+assertion where feasible); `pytest`/`mypy`/`ruff` are clean; and the relevant behavioral test from
 `roadmap.md` (convergence, fault tolerance, learning, gating, ambiguity, seam parity) passes.
 
 ## When in doubt

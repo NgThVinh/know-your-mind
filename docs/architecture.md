@@ -75,15 +75,15 @@ or is derived from a gating precondition.
 
 ```python
 class KnowledgeStore(ABC):
-    def get_object(object_id: str) -> Object
+    def get_object(id) -> Object
     def list_objects() -> Iterable[Object]
-    def get_attribute(attribute_id: str) -> Attribute
+    def get_attribute(id) -> Attribute
     def list_attributes() -> Iterable[Attribute]
-    def get_cell(object_id: str, attribute_id: str) -> Cell        # NEVER None; absent ⇒ ignorance prior
-    def put_cell(object_id: str, attribute_id: str, cell: Cell) -> None  # materialize on write
-    def cells_for_attribute(attribute_id: str) -> Iterable[tuple[str, Cell]]
+    def get_cell(object_id, attribute_id) -> Cell        # NEVER None; absent ⇒ ignorance prior
+    def put_cell(cell) -> None                            # materialize on write
+    def cells_for_attribute(attribute_id) -> Iterable[tuple[str, Cell]]
     def get_priors() -> dict[str, Prior]
-    def bulk_put(cells: Iterable[tuple[str, str, Cell]]) -> None  # raw restore of materialized cells (snapshot reload)
+    def bulk_put(cells: Iterable[Cell]) -> None          # raw restore of materialized cells (snapshot reload)
 ```
 
 - **Stores raw counts, not parameterizations.** Kernels parameterize on read. This is what makes
@@ -109,7 +109,7 @@ class Candidate:      object_id: str; score: float          # semantics are kern
 class KernelResult:   ranked: list[Candidate]; is_normalized: bool; meta: dict
 
 class InferenceKernel(ABC):
-    def parameterize(self, cell: Cell) -> KernelParams        # counts → params
+    # The whole contract is the methods the engine actually calls, over an opaque BeliefState.
     def init_belief(self, candidates: set[str], priors: dict[str, float]) -> BeliefState
     def update(self, belief: BeliefState, attribute_id: str, answer: str) -> BeliefState
     def information_gain(self, attribute_id: str, belief: BeliefState) -> float
@@ -118,6 +118,14 @@ class InferenceKernel(ABC):
     def advise_pruning(self, belief: BeliefState) -> set[str] | None
 ```
 
+> **No `parameterize` / `KernelParams` on the seam.** Turning stored counts into whatever a kernel's
+> math needs is an *internal* per-kernel step whose output never leaves the kernel — the engine
+> calls only the six methods above. There is therefore no shared params type to define. Each kernel
+> parameterizes privately (typically inside `init_belief`, once over the candidate set): the default
+> NB kernel reads `cell.mean(value)` directly and needs no params type at all; a heavier kernel
+> (Phase 2 noisy-OR) defines its own concrete `NoisyORParams`. This keeps invariant §8.3
+> ("store counts, not parameterizations") a *property* of each kernel rather than a frozen signature.
+
 ### 4.1 Default kernel — `NaiveBayesKernel` (in-core)
 
 Lives in `kym/kernel/naive_bayes.py`. It is lightweight (no heavy dependencies), so it ships
@@ -125,7 +133,8 @@ Lives in `kym/kernel/naive_bayes.py`. It is lightweight (no heavy dependencies),
 
 ```python
 class NaiveBayesKernel(InferenceKernel):
-    # parameterize:   cell.mean(value) via a soft LikelihoodModel (match/mismatch/hedge/unknown)
+    # (internal) params: none — reads cell.mean(value) directly via a soft LikelihoodModel
+    #                     (match/mismatch/hedge/unknown/N-A)
     # init_belief:    normalized dict over candidates from priors (prior_weight × prevalence)
     # update:         posterior(o) ∝ belief(o) · Σ_v mean(o,v)·likelihood(v, answer)  → renormalize
     # information_gain: expected entropy reduction over the object distribution (incl. N/A outcome)
@@ -246,8 +255,8 @@ hook so `snapshot` can serialize an opaque `BeliefState` without the debugger re
    pass it back to the kernel. (Test/lint asserts zero such reads.)
 2. **Dependency direction.** apps → kernels → core. The core imports no kernel except the in-core
    default, and no domain. Ever.
-3. **Store counts, not parameterizations.** Persistence holds raw counts; kernels parameterize on
-   read. Guarantees migration-free kernel swaps.
+3. **Store counts, not parameterizations.** Persistence holds raw counts; each kernel interprets
+   them internally on read (no shared params type on the seam). Guarantees migration-free swaps.
 4. **Never hard-eliminate.** Soft evidence + floor ε; a wrong answer must be recoverable.
 5. **Prior-on-read.** `get_cell` never returns `None`; absence = ignorance prior.
 6. **Provenance always.** No count is written without a source tag.
