@@ -70,7 +70,7 @@ scripts/      toy_seed.py
 - **Naming:** `object`/`attribute`/`cell`/`belief`/`kernel` mean exactly what the architecture doc
   says. Do not overload them.
 
-## Commands (proposed; wire up in Phase 1.0)
+## Commands
 
 ```
 uv run pytest                      # tests
@@ -96,7 +96,7 @@ core need not change — that is the whole point of the architecture.
 ## Definition of done (Phase 1 tasks)
 
 A change is done when: interfaces match `architecture.md`; the six invariants hold (with a test or
-assertion where feasible); `pytest`/`mypy`/`ruff` are clean; and the relevant behavioral test from
+assertion where feasible); `pytest`/`ty`/`ruff` are clean; and the relevant behavioral test from
 `roadmap.md` (convergence, fault tolerance, learning, gating, ambiguity, seam parity) passes.
 
 ## When in doubt
