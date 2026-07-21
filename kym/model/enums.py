@@ -22,3 +22,17 @@ class CellState(Enum):
     OBSERVED = "observed"
     NOT_APPLICABLE = "not_applicable"
     UNOBSERVED = "unobserved"
+
+
+class SessionMode(Enum):
+    """What kind of session the engine is running.
+
+    GUESS: identify the single best object. RECOMMEND: surface a ranked set.
+    LEARN: use learning-optimized question selection. All three are treated
+    identically by the engine in Milestone 1.4 (mode-specific behavior is a
+    later concern). See architecture.md section 5.
+    """
+
+    GUESS = "guess"
+    RECOMMEND = "recommend"
+    LEARN = "learn"
