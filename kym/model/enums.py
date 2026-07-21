@@ -36,3 +36,19 @@ class SessionMode(Enum):
     GUESS = "guess"
     RECOMMEND = "recommend"
     LEARN = "learn"
+
+
+class OutcomeStatus(Enum):
+    """How a session ended, and what it means for learning.
+
+    CONFIRMED: guess correct -> learn onto the confirmed object.
+    CORRECTED: guess wrong -> learn onto the true object (target_object_id).
+    ACCEPTED: recommend chosen -> light-weight learn onto the choice.
+    ABANDONED: user quit -> no learning.
+    See architecture.md section 11.
+    """
+
+    CONFIRMED = "confirmed"
+    CORRECTED = "corrected"
+    ACCEPTED = "accepted"
+    ABANDONED = "abandoned"
