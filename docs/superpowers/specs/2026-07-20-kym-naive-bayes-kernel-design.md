@@ -231,7 +231,7 @@ NaiveBayesKernel(store: KnowledgeStore, likelihood: LikelihoodModel, config: Nai
 | `tests/model/test_cell.py` | **Modified** (Part 0): every `Cell(...)` call gets a `value_space`; `mean` tests rewritten for smoothed values; add smoothing-specific cases (uniform on empty, vanishing smoothing as `N` grows, out-of-`value_space` still `0.0`) |
 | `tests/storage/test_memory.py` | **Modified** (Part 0): every `Cell(...)` call gets a `value_space`; add a case proving `get_cell`'s synthesized ignorance cell carries the correct `value_space` from the attribute; add the new `KeyError`-on-unknown-`attribute_id` case |
 | `kym/kernel/base.py` | **Modified** (Part A): `should_stop` → `is_conclusive` (rename only, same signature); add abstract `summarize(self, belief: BeliefState) -> dict[str, Any]` |
-| `tests/kernel/test_kernel_base.py` | **Modified** (Part A): update the rename; add a test that a stub subclass omitting only `summarize` is uninstantiable (locks the new method's enforcement, since the file's existing abstractness test doesn't verify any specific method) |
+| `tests/kernel/test_kernel_base.py` | **Modified** (Part A): no existing test needs changes (none reference `should_stop` by name — the rename is internal to `base.py`); add one new test that a stub subclass omitting only `summarize` is uninstantiable (locks the new method's enforcement, since the file's existing abstractness test doesn't verify any specific method) |
 | `kym/kernel/likelihood.py` | **New** (Part B): `LikelihoodModel(ABC)`, `SoftLikelihood(LikelihoodModel)` |
 | `kym/kernel/naive_bayes.py` | **New** (Part B): `NaiveBayesBelief(BeliefState)`, `NaiveBayesKernel(InferenceKernel)` |
 | `tests/kernel/test_likelihood.py` | **New**: full 15-cell binary truth table + categorical cases |
@@ -269,8 +269,11 @@ NaiveBayesKernel(store: KnowledgeStore, likelihood: LikelihoodModel, config: Nai
   `get_attribute`-unknown-id test's pattern.
 
 **`test_kernel_base.py` (Part A, modified):**
-- Rename all `should_stop` references to `is_conclusive` in the existing 5
-  tests (no behavior change, just the renamed abstract method).
+- No existing test references `should_stop`/`is_conclusive` by name (the 5
+  tests cover `InferenceKernel`'s abstractness, `BeliefState` subclassing,
+  and `Candidate`/`KernelResult` construction/equality — none call a
+  specific abstract method). The rename is entirely internal to
+  `kym/kernel/base.py`; the 5 existing tests need no changes.
 - New: a stub `InferenceKernel` subclass implementing every abstract method
   except `summarize` is uninstantiable (`TypeError`) — locks `summarize`'s
   enforcement specifically, since the pre-existing abstractness test only
