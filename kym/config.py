@@ -20,3 +20,11 @@ class EngineConfig:
 
     max_questions: int | None = None
     learn_injection_rate: float = 0.0
+
+
+@dataclass(frozen=True)
+class LearnerConfig:
+    """Learner-owned config. No fields yet -- reserved for future learner
+    knobs (e.g. a count cap) in a later milestone; kept now only to freeze
+    Learner.__init__'s signature. See architecture.md section 11.
+    """
