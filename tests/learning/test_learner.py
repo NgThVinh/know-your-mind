@@ -163,6 +163,20 @@ def test_retract_source_with_decay_subtracts_effective_weight() -> None:
     assert cell.provenance[0].source == "B"
 
 
+def test_record_session_accepted_learns_onto_target_object() -> None:
+    store = _store()
+    learner = _learner(store)
+    session = Session(
+        mode=SessionMode.GUESS,
+        belief=_MarkerBelief(),
+        answers={"a1": "yes"},
+    )
+    outcome = SessionOutcome(status=OutcomeStatus.ACCEPTED, target_object_id="o1")
+    learner.record_session(session, outcome)
+    cell = store.get_cell("o1", "a1")
+    assert cell.counts == {"yes": 1.0}
+
+
 def test_retract_source_skips_cells_with_no_matching_provenance() -> None:
     store = _store()
     learner = _learner(store)

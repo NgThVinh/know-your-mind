@@ -27,3 +27,13 @@ def test_abandoned_does_not_require_target_object_id() -> None:
 def test_confirmed_with_target_object_id_constructs() -> None:
     outcome = SessionOutcome(status=OutcomeStatus.CONFIRMED, target_object_id="o1")
     assert outcome.target_object_id == "o1"
+
+
+def test_corrected_with_target_object_id_constructs() -> None:
+    outcome = SessionOutcome(status=OutcomeStatus.CORRECTED, target_object_id="o2")
+    assert outcome.target_object_id == "o2"
+
+
+def test_accepted_with_target_object_id_constructs() -> None:
+    outcome = SessionOutcome(status=OutcomeStatus.ACCEPTED, target_object_id="o3")
+    assert outcome.target_object_id == "o3"
