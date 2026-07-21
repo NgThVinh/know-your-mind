@@ -6,9 +6,6 @@ _HEDGE_TOWARD = 0.65
 _HEDGE_AWAY = 0.35
 _UNKNOWN = 1.0
 
-_NA = "not_applicable"
-
-
 class LikelihoodModel(ABC):
     """P(user says `answer` | object's true value is `stored_value`). Soft -- never 0.
 

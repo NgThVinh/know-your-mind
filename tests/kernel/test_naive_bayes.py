@@ -64,11 +64,16 @@ def test_update_returns_new_belief_and_does_not_mutate_input() -> None:
 
 
 def test_update_favors_object_matching_answer() -> None:
+    # Hand-computed: alpha=1, match=0.85, mismatch=0.15, uniform 50/50 prior, answer="yes"
+    # mean_o1(yes)=(9+1)/(10+2)=10/12; evidence_o1=(10/12)*0.85+(2/12)*0.15=8.80/12
+    # mean_o2(yes)=(1+1)/12=2/12;  evidence_o2=(2/12)*0.85+(10/12)*0.15=3.20/12
+    # normalized: o1=8.80/12.00=0.73333, o2=3.20/12.00=0.26667
     kernel = _kernel(_two_object_store())
     belief = kernel.init_belief({"o1", "o2"}, {"o1": 1.0, "o2": 1.0})
     updated = kernel.update(belief, "splits", "yes")
     scores = {c.object_id: c.score for c in kernel.result(updated).ranked}
-    assert scores["o1"] > scores["o2"]
+    assert scores["o1"] == pytest.approx(0.733333, abs=1e-5)
+    assert scores["o2"] == pytest.approx(0.266667, abs=1e-5)
 
 
 def test_update_never_produces_exact_zero_and_allows_recovery() -> None:
@@ -160,3 +165,18 @@ def test_result_is_sorted_descending_and_normalized() -> None:
     assert result.ranked[0].object_id == "o2"
     assert result.ranked[0].score > result.ranked[1].score
     assert math.isclose(sum(c.score for c in result.ranked), 1.0)
+
+
+def test_update_with_unmaterialized_cell_does_not_hard_eliminate() -> None:
+    objects = [Object(id="o1"), Object(id="o2")]
+    attributes = [Attribute(id="sparse", value_space=["yes", "no"])]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+    store.put_cell("o1", "sparse", Cell({"yes": 9.0, "no": 1.0}, value_space=["yes", "no"]))
+    # o2 has NO materialized cell for "sparse" -- this is the exact scenario
+    # that hard-eliminated candidates before Cell.mean was Dirichlet-smoothed.
+    kernel = _kernel(store)
+    belief = kernel.init_belief({"o1", "o2"}, {"o1": 1.0, "o2": 1.0})
+    updated = kernel.update(belief, "sparse", "yes")
+    scores = {c.object_id: c.score for c in kernel.result(updated).ranked}
+    assert scores["o1"] > 0.0
+    assert scores["o2"] > 0.0

@@ -32,6 +32,11 @@ class Cell:
     provenance: list[Provenance] = field(default_factory=list)
     value_space: list[str] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        assert self.value_space, (  # noqa: S101
+            "Cell.value_space must be non-empty; use store.get_cell to synthesize ignorance cells"
+        )
+
     def mean(self, value: str) -> float:
         if value not in self.value_space:
             return 0.0
