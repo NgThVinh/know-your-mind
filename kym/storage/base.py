@@ -39,7 +39,11 @@ class KnowledgeStore(ABC):
         """Return the Cell at (object_id, attribute_id).
 
         Never raises for an absent cell; absence synthesizes the ignorance
-        prior (a fresh, empty Cell).
+        prior (a fresh Cell bound to the attribute's value_space, so its mean
+        is uniform, not zero). Raises KeyError if attribute_id is unknown
+        (needed to resolve value_space) -- this is schema-lookup error
+        behavior, consistent with get_object/get_attribute, and distinct from
+        cell absence.
         """
 
     @abstractmethod

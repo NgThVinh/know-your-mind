@@ -40,7 +40,11 @@ class InMemoryStore(KnowledgeStore):
         return list(self._attributes.values())
 
     def get_cell(self, object_id: str, attribute_id: str) -> Cell:
-        return self._cells.get((object_id, attribute_id), Cell())
+        cell = self._cells.get((object_id, attribute_id))
+        if cell is not None:
+            return cell
+        attribute = self._attributes[attribute_id]
+        return Cell(value_space=attribute.value_space)
 
     def put_cell(self, object_id: str, attribute_id: str, cell: Cell) -> None:
         self._cells[(object_id, attribute_id)] = cell
