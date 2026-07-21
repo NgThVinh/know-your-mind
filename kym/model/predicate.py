@@ -1,27 +1,22 @@
-from abc import ABC, abstractmethod
 from collections.abc import Mapping
-from dataclasses import dataclass
-
-
-class Predicate(ABC):
-    """A gating precondition over answer history.
-
-    An Attribute may carry a `precondition`; the attribute is eligible to be
-    asked only while its predicate `holds` against the answers collected so far.
-    The engine (Milestone 1.4) is the real consumer; 1.0 only owes the type plus
-    the one concrete primitive gating needs. See architecture.md section 5.
-    """
-
-    @abstractmethod
-    def holds(self, answers: Mapping[str, str]) -> bool: ...
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
-class AnswerEquals(Predicate):
-    """Holds when `attribute_id` has been answered with exactly `value`."""
+class Predicate:
+    """A declarative gating condition over the answer history.
 
-    attribute_id: str
-    value: str
+    An AND of clauses, each `(attribute_id, allowed_values)`: holds iff every
+    clause's attribute was answered with a value in its allowed set. Empty
+    clauses means no precondition (always eligible). Declarative on purpose
+    (data, not a lambda) so it round-trips through storage. See
+    architecture.md section 2.
+    """
 
-    def holds(self, answers: Mapping[str, str]) -> bool:
-        return answers.get(self.attribute_id) == self.value
+    clauses: list[tuple[str, set[str]]] = field(default_factory=list)
+
+    def evaluate(self, answers: Mapping[str, str]) -> bool:
+        return all(
+            answers.get(attribute_id) in allowed_values
+            for attribute_id, allowed_values in self.clauses
+        )

@@ -1,6 +1,6 @@
 from kym.model.attribute import Attribute
 from kym.model.enums import AttributeKind
-from kym.model.predicate import AnswerEquals
+from kym.model.predicate import Predicate
 
 
 def test_attribute_defaults() -> None:
@@ -13,7 +13,7 @@ def test_attribute_defaults() -> None:
 
 
 def test_attribute_carries_precondition() -> None:
-    pre = AnswerEquals("category", "food")
+    pre = Predicate([("category", {"food"})])
     a = Attribute(
         id="flavor",
         value_space=["sweet", "not_applicable"],
