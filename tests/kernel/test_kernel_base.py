@@ -40,3 +40,29 @@ def test_kernel_result_construction_and_value_equality() -> None:
     assert a.ranked == ranked
     assert a.is_normalized is True
     assert a.meta == {}
+
+
+def test_inference_kernel_subclass_missing_summarize_cannot_be_instantiated() -> None:
+    class AlmostCompleteKernel(InferenceKernel):
+        def init_belief(self, candidates: set[str], priors: dict[str, float]) -> BeliefState:
+            raise NotImplementedError
+
+        def update(self, belief: BeliefState, attribute_id: str, answer: str) -> BeliefState:
+            raise NotImplementedError
+
+        def information_gain(self, attribute_id: str, belief: BeliefState) -> float:
+            raise NotImplementedError
+
+        def result(self, belief: BeliefState) -> KernelResult:
+            raise NotImplementedError
+
+        def is_conclusive(self, belief: BeliefState) -> tuple[bool, str]:
+            raise NotImplementedError
+
+        def advise_pruning(self, belief: BeliefState) -> set[str] | None:
+            raise NotImplementedError
+
+        # summarize deliberately omitted
+
+    with pytest.raises(TypeError):
+        AlmostCompleteKernel()  # type: ignore[abstract]

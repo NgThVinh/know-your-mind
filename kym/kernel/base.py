@@ -56,9 +56,15 @@ class InferenceKernel(ABC):
         """Summarize `belief` as a ranked, callable-facing result."""
 
     @abstractmethod
-    def should_stop(self, belief: BeliefState) -> tuple[bool, str]:
-        """Whether the session should stop, and why."""
+    def is_conclusive(self, belief: BeliefState) -> tuple[bool, str]:
+        """Whether the belief alone is conclusive, and why (belief-based
+        stop only -- exhaustion is judged by the engine, not the kernel).
+        """
 
     @abstractmethod
     def advise_pruning(self, belief: BeliefState) -> set[str] | None:
         """Candidate ids safe to drop from consideration, or None to prune nothing."""
+
+    @abstractmethod
+    def summarize(self, belief: BeliefState) -> dict[str, Any]:
+        """Serialize an opaque belief into a plain dict, for debug/ only."""
