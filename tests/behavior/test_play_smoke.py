@@ -8,8 +8,8 @@ _SCRIPT = _REPO_ROOT / "scripts" / "play.py"
 
 def test_play_runs_a_session_to_completion_with_piped_answers() -> None:
     # Pipe "1" (always pick value_space[0]="yes") enough times to exhaust the
-    # 6 questions, then the loop stops by exhaustion/confidence.
-    answers = "1\n1\n1\n1\n1\n1\n1\n1\n"
+    # toy dataset's 9 questions, then the loop stops by exhaustion/confidence.
+    answers = "1\n" * 12
     result = subprocess.run(
         [sys.executable, str(_SCRIPT)],
         input=answers,

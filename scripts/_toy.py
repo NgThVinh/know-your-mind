@@ -12,9 +12,29 @@ from kym.storage.memory import InMemoryStore
 
 ANIMALS = ["cat", "dog", "salmon", "eagle", "snake", "bee"]
 
-ATTRIBUTES = ["has_fur", "lays_eggs", "can_fly", "lives_in_water", "barks", "has_feathers"]
+# has_fur/lays_eggs/can_fly/lives_in_water/barks/has_feathers alone leave four
+# animal pairs identical on all but one attribute (cat/dog, salmon/snake,
+# eagle/bee, snake/bee). A single distinguishing yes/no question can never
+# push a NaiveBayesKernel posterior above ~0.85 (SoftLikelihood's fixed
+# match/mismatch ratio), so those pairs could never cross the default 0.9
+# confidence_threshold -- every session exhausted instead of concluding.
+# meows/is_insect/is_reptile are each true for exactly one animal, which can
+# only ever ADD to pairwise distinguishability (never create a new near-twin
+# pair): every animal now differs from every other on >=2 attributes.
+ATTRIBUTES = [
+    "has_fur",
+    "lays_eggs",
+    "can_fly",
+    "lives_in_water",
+    "barks",
+    "has_feathers",
+    "meows",
+    "is_insect",
+    "is_reptile",
+]
 
-# Truth table: TRUTH[animal][attribute] = "yes" | "no". Every row is unique.
+# Truth table: TRUTH[animal][attribute] = "yes" | "no". Every row is unique,
+# and every pair of rows differs on at least two attributes.
 TRUTH: dict[str, dict[str, str]] = {
     "cat": {
         "has_fur": "yes",
@@ -23,6 +43,9 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "no",
         "barks": "no",
         "has_feathers": "no",
+        "meows": "yes",
+        "is_insect": "no",
+        "is_reptile": "no",
     },
     "dog": {
         "has_fur": "yes",
@@ -31,6 +54,9 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "no",
         "barks": "yes",
         "has_feathers": "no",
+        "meows": "no",
+        "is_insect": "no",
+        "is_reptile": "no",
     },
     "salmon": {
         "has_fur": "no",
@@ -39,6 +65,9 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "yes",
         "barks": "no",
         "has_feathers": "no",
+        "meows": "no",
+        "is_insect": "no",
+        "is_reptile": "no",
     },
     "eagle": {
         "has_fur": "no",
@@ -47,6 +76,9 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "no",
         "barks": "no",
         "has_feathers": "yes",
+        "meows": "no",
+        "is_insect": "no",
+        "is_reptile": "no",
     },
     "snake": {
         "has_fur": "no",
@@ -55,6 +87,9 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "no",
         "barks": "no",
         "has_feathers": "no",
+        "meows": "no",
+        "is_insect": "no",
+        "is_reptile": "yes",
     },
     "bee": {
         "has_fur": "no",
@@ -63,11 +98,17 @@ TRUTH: dict[str, dict[str, str]] = {
         "lives_in_water": "no",
         "barks": "no",
         "has_feathers": "no",
+        "meows": "no",
+        "is_insect": "yes",
+        "is_reptile": "no",
     },
 }
 
 _VALUE_SPACE = ["yes", "no"]
-_COUNT_TRUE = 9.0
+# Sharpened from the original 9:1 (mean 0.83) to 49:1 (mean 0.96): raises the
+# ceiling a single matching answer can push a candidate toward, on top of the
+# truth-table fix above which removes the near-twin-pair ceiling itself.
+_COUNT_TRUE = 49.0
 _COUNT_FALSE = 1.0
 
 
