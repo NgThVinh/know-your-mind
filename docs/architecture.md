@@ -51,9 +51,12 @@ class Object:      id: str; labels: dict[str, str]; prior_weight: float = 1.0
 class AttributeKind(Enum): OBJECTIVE; EXPERIENTIAL          # controls the forgetting factor γ
 class Attribute:   id: str; value_space: list[str]          # includes "not_applicable"
                    kind: AttributeKind; precondition: Predicate | None; gamma: float
-class Cell:        counts: dict[str, float]; provenance: list[Provenance]
-                   def mean(value: str) -> float            # counts[value] / total
-                   def confidence() -> float                # sum(counts)
+class Cell:        value_space: list[str]                   # bound at read time (§3); lets mean be well-defined when empty
+                   counts: dict[str, float]                 # OBSERVED evidence only; may be empty / all-zero
+                   provenance: list[Provenance]
+                   def mean(value: str) -> float            # SMOOTHED: (counts[value] + α) / (N + α·|value_space|)
+                                                             #   α = PRIOR_ALPHA (§11). Empty counts ⇒ uniform 1/|V|, never 0.
+                   def confidence() -> float                # N = sum(counts)  — observed mass only; excludes the α prior
                    def state() -> CellState                 # OBSERVED | NOT_APPLICABLE | UNOBSERVED
 class Provenance:  source: str; value: str; weight: float; obs_id: str | None; ts: float
 class Prior:       object_id: str; weight: float; strata: dict | None
@@ -77,6 +80,27 @@ Three cell states, all derived from one count vector:
 Rules: absence of data ⇒ `UNOBSERVED` (never "no"); `NOT_APPLICABLE` requires positive evidence
 or is derived from a gating precondition.
 
+**Smoothed mean — why `mean` is never 0 (this is what prevents hard elimination at its root).**
+`mean` is a Dirichlet posterior mean with a symmetric prior `α = PRIOR_ALPHA > 0` (default `1.0`,
+Laplace): `mean(v) = (counts[v] + α) / (N + α·|V|)`, where `N = Σ_v counts[v]` and `V = value_space`.
+Consequences, each of which removes a failure mode:
+
+- `Σ_v mean(v) = 1` for **every** cell → IG's `P[v]` stays a proper distribution.
+- `mean(v) > 0` **always** (α > 0) → no object can be driven to evidence 0. No-hard-elimination is
+  *structural*, not a floor bolted on afterward.
+- `N = 0` (never observed) ⇒ `mean(v) = 1/|V|` — **uniform** ("could be anything"), not zero
+  ("impossible"). This is the whole point: ignorance is maximum entropy, not elimination.
+- `N → ∞` ⇒ `mean(v) → counts[v]/N`. Smoothing vanishes with evidence, so heavy seeds are
+  essentially untouched: `{yes:47, no:3}` with `|V|=3` gives `mean(yes) = 48/53 ≈ 0.906`.
+
+Because an unobserved cell must not be `0/0`, `mean` needs `|V|`; the store therefore binds
+`value_space` into every cell it returns, including the synthesized ignorance cell (§3).
+
+**Modeling guideline — keep `value_space` tight.** Include `"not_applicable"` **only when N/A is a
+real possibility** (a gateable attribute like `broth_spicy`). Otherwise the uniform prior wastes
+`1/|V|` of an unobserved cell's mass on an impossible outcome — a pure binary attribute (food's
+`cay`) should be `{yes, no}` with `|V|=2`, not `{yes, no, not_applicable}`.
+
 ---
 
 ## 3. Storage (`kym/storage`)
@@ -87,17 +111,18 @@ class KnowledgeStore(ABC):
     def list_objects() -> Iterable[Object]
     def get_attribute(id) -> Attribute
     def list_attributes() -> Iterable[Attribute]
-    def get_cell(object_id, attribute_id) -> Cell        # NEVER None; absent ⇒ ignorance prior
-    def put_cell(cell) -> None                            # materialize on write
+    def get_cell(object_id, attribute_id) -> Cell        # NEVER None; absent ⇒ uniform ignorance cell (§2)
+    def put_cell(object_id, attribute_id, cell) -> None   # materialize on write
     def cells_for_attribute(attribute_id) -> Iterable[tuple[str, Cell]]
     def get_priors() -> dict[str, Prior]
-    def bulk_put(cells: Iterable[Cell]) -> None          # raw restore of materialized cells (snapshot reload)
+    def bulk_put(cells: Iterable[tuple[str, str, Cell]]) -> None  # raw restore of materialized cells (snapshot reload)
 ```
 
 - **Stores raw counts, not parameterizations.** Kernels parameterize on read. This is what makes
   a kernel swap free of data migration.
 - **Sparse storage, dense semantics:** only cells deviating from the prior are materialized;
-  `get_cell` synthesizes the prior for anything absent and never returns `None`.
+  `get_cell` synthesizes an ignorance cell (empty `counts`, `value_space` bound from the attribute)
+  for anything absent and never returns `None`. Its `mean` is uniform `1/|V|`, not zero (§2).
 - Phase 1 backend: `InMemoryStore`. A `SQLiteStore` is a later add behind the same interface.
 
 ---
@@ -245,7 +270,7 @@ class Learner:
     def __init__(self, store, policy: LearningPolicy, config: LearnerConfig)
     def update_cell(self, object_id, attribute_id, value, weight, source, obs_id=None)
         # dedup(obs_id) → materialize-if-absent → forget(counts *= γ per kind) → add(weight)
-        # → floor(ε) → append provenance
+        # → append provenance         (NO ε floor on counts — positivity is owned by α in mean(), §2)
         # POLICY GATE: gameplay writes to locked cells / non-writable kinds are skipped
     def record_session(self, session: Session, outcome: SessionOutcome)
     def retract_source(self, source)                     # subtract a source's contributions
@@ -258,7 +283,9 @@ class AmbiguityDetector:
 - **Additive, never overwrite.** Blending sources = adding counts. A moving average is the
   γ special case; γ is per attribute-kind (`OBJECTIVE` → γ = 1, no forgetting).
 - **Provenance is mandatory** on every write (enables audit + `retract_source`).
-- **Floor ε** keeps every value > 0 so no candidate is ever hard-eliminated.
+- **No count floor.** Stored `counts` are pure observed evidence and may be 0; positivity (and thus
+  no-hard-elimination) is owned by the prior `α > 0` inside `mean` (§2), not by a floor on counts.
+  One mechanism, at the level where elimination actually happens (the mean), not two.
 - The `LearningPolicy` **lock hook** exists in the core but ships empty; domains (Phase 2)
   configure it (e.g. medical clinical-cell lock).
 
@@ -271,8 +298,7 @@ flowchart TD
   C -- allowed --> D["materialize if absent"]
   D --> E["counts *= γ (per kind)"]
   E --> F["counts[value] += weight"]
-  F --> G["floor ε"]
-  G --> H["append provenance"]
+  F --> H["append provenance"]
 ```
 
 ---
@@ -301,7 +327,9 @@ hook so `snapshot` can serialize an opaque `BeliefState` without the debugger re
    default, and no domain. Ever.
 3. **Store counts, not parameterizations.** Persistence holds raw counts; each kernel interprets
    them internally on read (no shared params type on the seam). Guarantees migration-free swaps.
-4. **Never hard-eliminate.** Soft evidence + floor ε; a wrong answer must be recoverable.
+4. **Never hard-eliminate.** `mean` is Dirichlet-smoothed with `α > 0` (§2), so every value has
+   positive mass and every object positive evidence — no answer can zero out a candidate, and a
+   wrong answer stays recoverable. Structural, not a floor bolted on.
 5. **Prior-on-read.** `get_cell` never returns `None`; absence = ignorance prior.
 6. **Provenance always.** No count is written without a source tag.
 
@@ -337,7 +365,8 @@ core's openness.
 GBD-VN, a hand-curated CSV) into the store. The insight that keeps it consistent with everything
 else: **seeding is just bulk learning.** A `SeedSource` yields provenance-tagged count additions;
 `Learner.seed` applies them through the same `update_cell` path, so seeding inherits dedup, the
-γ forgetting rule, the floor ε, provenance logging, and the lock policy for free.
+γ forgetting rule, provenance logging, and the lock policy for free (no floor ε — positivity is
+owned by `α` in `Cell.mean`, §2).
 
 ```python
 # kym/storage/seed.py
@@ -448,6 +477,10 @@ class PreconditionGating(GatingPolicy):       # the default
     #   is_eligible = attribute.precondition is None or attribute.precondition.evaluate(answers)
 
 # kym/config.py
+PRIOR_ALPHA: float = 1.0                       # model-wide Dirichlet smoothing for Cell.mean (§2).
+                                               # α > 0 ⇒ every mean is a positive distribution; this
+                                               # is the single owner of no-hard-elimination (§8.4).
+
 @dataclass(frozen=True)
 class EngineConfig:
     max_questions: int | None = None          # hard cap on turns (None = unlimited)
@@ -455,7 +488,9 @@ class EngineConfig:
 
 @dataclass(frozen=True)
 class LearnerConfig:
-    floor: float = 1e-3                       # ε floor per value — guarantees no hard-elimination
+    pass                                       # no count floor — positivity is α's job (§2, §8.4).
+                                               # Reserved for learner knobs (e.g. a count cap) in 1.5;
+                                               # kept now only to freeze Learner.__init__'s signature.
 
 @dataclass(frozen=True)
 class NaiveBayesConfig:                        # kernel-owned config, NOT engine config
