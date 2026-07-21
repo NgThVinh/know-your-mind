@@ -43,3 +43,29 @@ class Debugger:
             for attr in self._engine.eligible_attributes(session)
         ]
         return sorted(entries, key=lambda e: e["information_gain"], reverse=True)
+
+    def explain_result(self, session: Session) -> dict[str, Any]:
+        result = self._engine.result(session)
+        top_candidate_id = result.ranked[0].object_id if result.ranked else None
+        evidence: dict[str, Any] = {}
+        if top_candidate_id is not None:
+            evidence = {
+                attribute_id: self.explain_cell(top_candidate_id, attribute_id)
+                for attribute_id in session.answers
+            }
+        return {
+            "ranked": [{"object_id": c.object_id, "score": c.score} for c in result.ranked],
+            "is_normalized": result.is_normalized,
+            "meta": result.meta,
+            "answers": dict(session.answers),
+            "evidence": evidence,
+        }
+
+    def snapshot(self, session: Session) -> dict[str, Any]:
+        return {
+            "mode": session.mode.name,
+            "answers": dict(session.answers),
+            "asked": sorted(session.asked),
+            "live": sorted(session.live),
+            "belief": self._kernel.summarize(session.belief),
+        }
