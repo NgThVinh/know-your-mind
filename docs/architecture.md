@@ -199,10 +199,11 @@ class InferenceEngine:
     def apply_answer(self, s, attribute_id, answer) -> Session
         # record answer/asked → belief = kernel.update(...) → live = kernel.advise_pruning(...) or live
     def should_stop(self, s) -> tuple[bool, str]
-        # AUTHORITY over ending. Composes two independently-owned conditions:
+        # AUTHORITY over ending. Composes three independently-owned conditions:
         #   ok, why = kernel.is_conclusive(s.belief)         # belief-based (kernel's data)
         #   if ok: return True, why                          # e.g. "confident" / "differential_stable"
         #   if not self.eligible_attributes(s): return True, "exhausted"   # gating (engine's data)
+        #   if config.max_questions reached: return True, "max_questions" # engine's own turn cap
         #   return False, ""
     def result(self, s) -> KernelResult                       # delegates to kernel
 ```

@@ -171,9 +171,23 @@ def test_should_stop_exhausted_when_all_attributes_asked() -> None:
 
 
 def test_should_stop_max_questions() -> None:
-    engine = _engine(_store(), EngineConfig(max_questions=1))
+    # Use a store where all cells are uniform: belief never moves,
+    # so is_conclusive can never fire regardless of the kernel's threshold.
+    # Two attributes: after answering one, the second is still eligible, so
+    # "exhausted" cannot fire — only "max_questions" can.
+    store = InMemoryStore(
+        objects=[Object(id="o1"), Object(id="o2")],
+        attributes=[
+            Attribute(id="uniform1", value_space=["yes", "no"]),
+            Attribute(id="uniform2", value_space=["yes", "no"]),
+        ],
+    )
+    for obj in ("o1", "o2"):
+        for attr in ("uniform1", "uniform2"):
+            store.put_cell(obj, attr, Cell({"yes": 5.0, "no": 5.0}, value_space=["yes", "no"]))
+    engine = _engine(store, EngineConfig(max_questions=1))
     session = engine.start_session(SessionMode.GUESS)
-    session = engine.apply_answer(session, "splits", "yes")
+    session = engine.apply_answer(session, "uniform1", "yes")
     ok, why = engine.should_stop(session)
     assert ok is True
     assert why == "max_questions"

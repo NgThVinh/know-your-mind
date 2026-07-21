@@ -13,6 +13,9 @@ class Predicate:
     architecture.md section 2.
     """
 
+    # ponytail: frozen prevents re-assignment, not in-place mutation of the
+    # list/set contents; use frozenset/tuple-of-tuples if mutation-proof
+    # serialization matters later.
     clauses: list[tuple[str, set[str]]] = field(default_factory=list)
 
     def evaluate(self, answers: Mapping[str, str]) -> bool:
