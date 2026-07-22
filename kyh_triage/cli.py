@@ -2,17 +2,25 @@
 pre-screen with fat-finger confirmation, then belief-driven questioning with a
 live top-k view. Pure stdlib. Run: uv run python -m kyh_triage.cli
 Pass --full to include the red-flag pre-screen; by default it's skipped so the
-demo goes straight to triage."""
+demo goes straight to triage. Pass --ddxplus to run against the real ingested
+DDXPlus store instead of the curated demo schema (first run downloads and
+caches the dataset; see docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md)."""
 
 import argparse
 import sys
 
-from kyh_triage import framing, schema
+from kyh_triage import ddxplus, framing, schema
 from kyh_triage.redflags import RED_FLAGS
 from kyh_triage.session_types import Question
 from kyh_triage.triage import build_engine
+from kym.config import EngineConfig, NaiveBayesConfig
+from kym.engine.gating import PreconditionGating
+from kym.engine.inference import InferenceEngine
 from kym.kernel.base import Candidate
+from kym.kernel.likelihood import SoftLikelihood
+from kym.kernel.naive_bayes import NaiveBayesKernel
 from kym.model.enums import SessionMode
+from kym.storage.memory import InMemoryStore
 
 _CLEAR = "\033[2J\033[H"
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
@@ -78,12 +86,24 @@ def _answer(
     return choice
 
 
-def _format_top_k(ranked: list[Candidate]) -> str:
-    names = schema.display_names()
+def _format_top_k(ranked: list[Candidate], names: dict[str, str]) -> str:
     lines = [" CURRENT POSSIBILITIES (not a diagnosis)"]
     for i, cand in enumerate(ranked[:TOP_K], 1):
         lines.append(f"  {i}. {names.get(cand.object_id, cand.object_id):20} {cand.score:.0%}")
     return "\n".join(lines)
+
+
+def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:
+    """Uncapped engine for the DDXPlus store -- the curated demo's MAX_QUESTIONS=15
+    tuning was measured to under-converge on this store's larger attribute space
+    (docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md)."""
+    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
+    return InferenceEngine(
+        store=store,
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -93,13 +113,31 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="include the emergency red-flag pre-screen before triage (skipped by default)",
     )
+    parser.add_argument(
+        "--ddxplus",
+        action="store_true",
+        help="use the real ingested DDXPlus store instead of the curated demo schema",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    store = schema.build_triage_store()
-    engine = build_engine(store)
+    if args.ddxplus:
+        print(_CLEAR + _header())
+        print("\n Building store from real DDXPlus data (cached after first run)...")
+        store = ddxplus.build_store()
+        engine = _ddxplus_engine(store)
+        names = {o.id: o.id for o in store.list_objects()}
+        evidences = ddxplus.load_evidences(
+            ddxplus.fetch_file("release_evidences.json", ddxplus.default_cache_dir())
+        )
+        prompts = {code: meta.question_en for code, meta in evidences.items()}
+    else:
+        store = schema.build_triage_store()
+        engine = build_engine(store)
+        names = schema.display_names()
+        prompts = schema.SYMPTOM_PROMPTS
 
     # 1. Emergency pre-screen (with fat-finger confirmation) -- opt-in via --full.
     print(_CLEAR + _header())
@@ -121,17 +159,17 @@ def main(argv: list[str] | None = None) -> int:
         ranked = engine.result(session).ranked
         stop, _why = engine.should_stop(session)
         print(_CLEAR + _header())
-        print("\n" + _format_top_k(ranked))
+        print("\n" + _format_top_k(ranked, names))
         if stop:
-            print("\n" + framing.format_differential(ranked, schema.display_names()))
+            print("\n" + framing.format_differential(ranked, names))
             return 0
         attr = engine.select_question(session)
         if attr is None:
-            print("\n" + framing.format_differential(ranked, schema.display_names()))
+            print("\n" + framing.format_differential(ranked, names))
             return 0
         q = Question(
             id=attr.id,
-            prompt=schema.SYMPTOM_PROMPTS.get(attr.id, attr.id),
+            prompt=prompts.get(attr.id, attr.id),
             value_space=list(attr.value_space),
         )
         answer = _answer(q, _TRIAGE_SCALE, danger_value="", label=None)  # no red-flag confirm
