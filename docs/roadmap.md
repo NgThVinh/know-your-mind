@@ -58,9 +58,13 @@ Scope (high level only — do not start until Phase 1 exits):
   demographics → `not_applicable`.
 - **Safety layer** — red-flag override (short-circuit to "seek care now"), escalation,
   non-diagnostic framing; clinical-cell learning lock via the core's `LearningPolicy` hook.
-- **Data workflow** — ingestion + provenance tagging: DDXPlus (structure), HPO (frequency →
-  cells), IHME GBD-VN (priors), MOH guidelines + ICD-10 VN (localization). This is the
-  "data workflow" called out for Phase 2.
+- **Data workflow** — ingestion + provenance tagging, all through `Learner.seed`. Sources map to
+  engine roles: **DDXPlus** (disease–symptom *structure*, gating hierarchy, multi-value
+  attributes), **HPO** common subset (frequency → Dirichlet *cells*, incl. negative "no"
+  evidence), **IHME GBD 2023 VN** + WHO STEPS (Vietnam *priors*, age/sex/region strata), **MoH
+  protocols (kcb.vn) + ICD-10 VN** (localized objective ground truth + disease vocabulary), and a
+  **Vietnamese NER stack** (PhoBERT / VietMed-NER) to ground free-text answers. Full source→role
+  mapping, caveats, and provenance tags: **`docs/kyh-data-sources.md`**.
 - **Agent layer** — Vietnamese NL layer over core-as-tool: phrase, ground, converse, surface
   escalations.
 - **Web** — simple HTML front end (question card, differential, red-flag banner).
