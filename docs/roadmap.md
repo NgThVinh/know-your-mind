@@ -43,7 +43,13 @@ Until every box above is checked, the answer to "can we start Phase 2?" is no.
 
 ---
 
-## Phase 2 — Know Your Health (triage), full flow (DEFERRED)
+## Phase 2 — Know Your Health (triage), full flow (IN PROGRESS)
+
+> **Slice 1 (in progress):** Know-Your-Health triage *walking skeleton* — non-diagnostic triage
+> on the default kernel over a hand-curated seed, built entirely on the frozen core. Spec:
+> `docs/superpowers/specs/2026-07-22-kyh-triage-walking-skeleton-design.md`. The remaining Phase-2
+> items below (heavy kernel, real-data ingestion, learning lock, NL agent, web) follow as their
+> own slices.
 
 Everything domain-specific lands here, built *on top of* the frozen core without modifying it.
 Detailed design already exists in `know-your-health-triage-spec.md`; it is intentionally **not**
