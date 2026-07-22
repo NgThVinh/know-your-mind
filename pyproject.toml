@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 kym = "kym.cli:main"
+kyh = "kyh_triage.cli:main"
 
 [dependency-groups]
 dev = [{ include-group = "lint" }, { include-group = "test" }]
@@ -38,6 +39,8 @@ ignore = ["D", "COM812", "ISC001", "TC", "A003"]
 # Behavioral smoke tests subprocess a fixed, hardcoded local script path
 # (never untrusted input) to prove the demo scripts run end-to-end.
 "tests/behavior/test_*_smoke.py" = ["S603"]
+# The kyh_triage CLI is a demo entry point: printing to the terminal is its purpose.
+"kyh_triage/cli.py" = ["T201"]
 
 [tool.ty.terminal]
 error-on-warning = true

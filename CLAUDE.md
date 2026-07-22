@@ -12,13 +12,19 @@ selection, soft-evidence belief updates, and additive-count learning. The infere
 swappable plug-in behind an `InferenceKernel` seam. A default lightweight `NaiveBayesKernel`
 ships inside the core.
 
-## Current phase: PHASE 1 (stabilize the core) — Phase 2 is OFF-LIMITS
+## Current phase: PHASE 2 (domain apps on the frozen core)
 
-- Build/modify **only** `kym/` and its `tests/`. Do **not** create `kym_kernels/noisy_or`,
-  `kyh_triage/`, data ingestion, the agent layer, or the web front end. Those are Phase 2
-  (`roadmap.md`) and must wait until Phase 1 exit criteria are met.
-- If a task seems to require Phase 2 work to finish a Phase 1 item, stop and flag it — it usually
-  means the seam is being drawn in the wrong place.
+Phase 1 is complete: the core `kym/` and its default `NaiveBayesKernel` are stable, and their
+public interfaces are **frozen** — changing them is a deliberate, reviewed break (`roadmap.md`).
+
+- **`kym/` is frozen.** Build Phase 2 work in sibling packages (`kyh_triage/`, later
+  `kym_kernels/…`) that depend on the core — never by modifying `kym/`. If a task seems to
+  require a change inside `kym/`, stop and flag it: the seam is being drawn in the wrong place.
+- **Active slice:** the Know-Your-Health triage walking skeleton (`kyh_triage/`) — a
+  non-diagnostic triage app on the default kernel
+  (`docs/superpowers/specs/2026-07-22-kyh-triage-walking-skeleton-design.md`).
+- Deferred Phase-2 work (heavy `noisy_or` kernel, real-data ingestion, learning lock, Vietnamese
+  NL agent, web front end) stays out until its own slice — see `roadmap.md`.
 
 ## Invariants — never violate these
 
