@@ -146,3 +146,43 @@ def test_tally_counts_skips_evidences_not_applicable_to_the_condition(tmp_path: 
     tallies = ddxplus.tally_counts(path, conditions, binary_codes)
 
     assert tallies == {("Condition A", "E_1"): {"yes": 1.0, "no": 0.0}}
+
+
+def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
+    (tmp_path / "release_evidences.json").write_text(
+        json.dumps(
+            {
+                "E_1": {"is_antecedent": False, "data_type": "B", "question_en": "q1"},
+                "E_2": {"is_antecedent": False, "data_type": "B", "question_en": "q2"},
+                "E_3": {"is_antecedent": False, "data_type": "B", "question_en": "q3"},
+            }
+        )
+    )
+    (tmp_path / "release_conditions.json").write_text(
+        json.dumps(
+            {
+                "Condition A": {"symptoms": {"E_1": {}, "E_2": {}}, "antecedents": {}},
+                "Condition B": {"symptoms": {"E_2": {}, "E_3": {}}, "antecedents": {}},
+            }
+        )
+    )
+    (tmp_path / "validate.csv").write_text(
+        "PATHOLOGY,EVIDENCES\n"
+        "Condition A,\"['E_1']\"\n"
+        "Condition A,\"['E_2']\"\n"
+        'Condition A,"[]"\n'
+        "Condition B,\"['E_2', 'E_3']\"\n"
+    )
+
+    store = ddxplus.build_store(cache_dir=tmp_path)
+
+    assert {o.id for o in store.list_objects()} == {"Condition A", "Condition B"}
+    assert {a.id for a in store.list_attributes()} == {"E_1", "E_2", "E_3"}
+    # Condition A: E_1 yes=1/no=2 -- "no" should be more likely than "yes".
+    cell_a_e1 = store.get_cell("Condition A", "E_1")
+    assert cell_a_e1.mean("no") > cell_a_e1.mean("yes")
+    # Condition B: E_2 yes=1/no=0 -- "yes" should be more likely than "no".
+    cell_b_e2 = store.get_cell("Condition B", "E_2")
+    assert cell_b_e2.mean("yes") > cell_b_e2.mean("no")
+    # provenance is tagged, per CLAUDE.md invariant 6.
+    assert cell_a_e1.provenance[0].source == "SEED:ddxplus"

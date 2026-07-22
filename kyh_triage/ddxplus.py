@@ -14,7 +14,19 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
+from kym.config import LearnerConfig
+from kym.learning.learner import Learner
+from kym.learning.policy import LearningPolicy
+from kym.model.attribute import Attribute
+from kym.model.object import Object
+from kym.storage.memory import InMemoryStore
+
 _BASE_URL = "https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main"
+_EVIDENCES_FILE = "release_evidences.json"
+_CONDITIONS_FILE = "release_conditions.json"
+_PATIENTS_FILE = "validate.csv"
+_SOURCE = "SEED:ddxplus"
+VALUE_SPACE: list[str] = ["yes", "no"]
 
 
 def default_cache_dir() -> Path:
@@ -86,3 +98,35 @@ def tally_counts(
                 bucket = tallies.setdefault((condition.name, code), {"yes": 0.0, "no": 0.0})
                 bucket["yes" if code in present else "no"] += 1.0
     return tallies
+
+
+def build_store(cache_dir: Path | None = None) -> InMemoryStore:
+    """Download (if needed), parse, tally, and seed an independent InMemoryStore from DDXPlus."""
+    cache = cache_dir if cache_dir is not None else default_cache_dir()
+    evidences = load_evidences(fetch_file(_EVIDENCES_FILE, cache))
+    conditions = load_conditions(fetch_file(_CONDITIONS_FILE, cache))
+    csv_path = fetch_file(_PATIENTS_FILE, cache)
+
+    binary_codes = set(evidences)
+    used_codes = {
+        code for condition in conditions.values() for code in condition.symptom_codes & binary_codes
+    }
+    objects = [Object(id=name, labels={"display": name}) for name in conditions]
+    attributes = [Attribute(id=code, value_space=list(VALUE_SPACE)) for code in used_codes]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+
+    learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
+    tallies = tally_counts(csv_path, conditions, binary_codes)
+    for (condition, code), counts in tallies.items():
+        for value in ("yes", "no"):
+            if counts[value] <= 0:
+                continue
+            learner.update_cell(
+                condition,
+                code,
+                value,
+                weight=counts[value],
+                source=_SOURCE,
+                obs_id=f"ddxplus:{condition}:{code}:{value}",
+            )
+    return store
