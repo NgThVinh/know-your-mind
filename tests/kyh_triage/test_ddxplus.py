@@ -113,36 +113,37 @@ def test_tally_counts_counts_present_and_applicable_absent_evidences(tmp_path: P
     binary_codes = {"E_1", "E_2", "E_3"}
     path = tmp_path / "validate.csv"
     path.write_text(
-        "PATHOLOGY,EVIDENCES\n"
-        "Condition A,\"['E_1']\"\n"
-        "Condition A,\"['E_2']\"\n"
-        'Condition A,"[]"\n'
-        "Condition B,\"['E_2', 'E_3']\"\n"
+        "PATHOLOGY,SEX,EVIDENCES\n"
+        "Condition A,M,\"['E_1']\"\n"
+        "Condition A,F,\"['E_2']\"\n"
+        'Condition A,M,"[]"\n'
+        "Condition B,F,\"['E_2', 'E_3']\"\n"
     )
 
-    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+    cells = ddxplus.tally_counts(path, conditions, binary_codes).cells
 
-    assert tallies == {
-        ("Condition A", "E_1"): {"yes": 1.0, "no": 2.0},
-        ("Condition A", "E_2"): {"yes": 1.0, "no": 2.0},
-        ("Condition B", "E_2"): {"yes": 1.0, "no": 0.0},
-        ("Condition B", "E_3"): {"yes": 1.0, "no": 0.0},
-    }
+    assert cells[("Condition A", "E_1")] == {"yes": 1.0, "no": 2.0}
+    assert cells[("Condition A", "E_2")] == {"yes": 1.0, "no": 2.0}
+    assert cells[("Condition B", "E_2")] == {"yes": 1.0, "no": 0.0}
+    assert cells[("Condition B", "E_3")] == {"yes": 1.0, "no": 0.0}
+    # SEX is tallied per condition from the SEX column.
+    assert cells[("Condition A", "SEX")] == {"M": 2.0, "F": 1.0}
+    assert cells[("Condition B", "SEX")] == {"M": 0.0, "F": 1.0}
 
 
 def test_tally_counts_skips_evidences_not_applicable_to_the_condition(tmp_path: Path) -> None:
-    # E_3 is not in Condition A's own symptom_codes -- structurally inapplicable,
-    # never tallied for Condition A even though it's a valid binary code.
+    # E_3 is not in Condition A's own codes -- structurally inapplicable, never tallied.
     conditions = {
         "Condition A": ddxplus.ConditionMeta(name="Condition A", symptom_codes=frozenset({"E_1"})),
     }
     binary_codes = {"E_1", "E_3"}
     path = tmp_path / "validate.csv"
-    path.write_text("PATHOLOGY,EVIDENCES\nCondition A,\"['E_1', 'E_3']\"\n")
+    path.write_text("PATHOLOGY,SEX,EVIDENCES\nCondition A,M,\"['E_1', 'E_3']\"\n")
 
-    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+    cells = ddxplus.tally_counts(path, conditions, binary_codes).cells
 
-    assert tallies == {("Condition A", "E_1"): {"yes": 1.0, "no": 0.0}}
+    assert cells[("Condition A", "E_1")] == {"yes": 1.0, "no": 0.0}
+    assert ("Condition A", "E_3") not in cells
 
 
 def test_tally_counts_tallies_antecedent_codes(tmp_path: Path) -> None:
@@ -156,13 +157,12 @@ def test_tally_counts_tallies_antecedent_codes(tmp_path: Path) -> None:
     binary_codes = {"E_1", "E_9"}
     path = tmp_path / "validate.csv"
     path.write_text(
-        "PATHOLOGY,EVIDENCES\nCondition A,\"['E_1', 'E_9']\"\nCondition A,\"['E_1']\"\n"
+        "PATHOLOGY,SEX,EVIDENCES\nCondition A,M,\"['E_1', 'E_9']\"\nCondition A,F,\"['E_1']\"\n"
     )
 
-    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+    cells = ddxplus.tally_counts(path, conditions, binary_codes).cells
 
-    # E_9 is an antecedent but still tallied: present once, absent once.
-    assert tallies[("Condition A", "E_9")] == {"yes": 1.0, "no": 1.0}
+    assert cells[("Condition A", "E_9")] == {"yes": 1.0, "no": 1.0}
 
 
 def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
@@ -184,17 +184,17 @@ def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
         )
     )
     (tmp_path / "validate.csv").write_text(
-        "PATHOLOGY,EVIDENCES\n"
-        "Condition A,\"['E_1']\"\n"
-        "Condition A,\"['E_2']\"\n"
-        'Condition A,"[]"\n'
-        "Condition B,\"['E_2', 'E_3']\"\n"
+        "PATHOLOGY,SEX,EVIDENCES\n"
+        "Condition A,M,\"['E_1']\"\n"
+        "Condition A,F,\"['E_2']\"\n"
+        'Condition A,M,"[]"\n'
+        "Condition B,F,\"['E_2', 'E_3']\"\n"
     )
 
     store = ddxplus.build_store(cache_dir=tmp_path)
 
     assert {o.id for o in store.list_objects()} == {"Condition A", "Condition B"}
-    assert {a.id for a in store.list_attributes()} == {"E_1", "E_2", "E_3"}
+    assert {a.id for a in store.list_attributes()} == {"E_1", "E_2", "E_3", "SEX"}
     # Condition A: E_1 yes=1/no=2 -- "no" should be more likely than "yes".
     cell_a_e1 = store.get_cell("Condition A", "E_1")
     assert cell_a_e1.mean("no") > cell_a_e1.mean("yes")
@@ -203,6 +203,51 @@ def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
     assert cell_b_e2.mean("yes") > cell_b_e2.mean("no")
     # provenance is tagged, per CLAUDE.md invariant 6.
     assert cell_a_e1.provenance[0].source == "SEED:ddxplus"
+
+
+def test_derive_sex_gates_gates_single_sex_evidence() -> None:
+    sex_yes = {
+        "E_preg": {"M": 0.0, "F": 900.0},  # female-only -> gate to F
+        "E_common": {"M": 500.0, "F": 480.0},  # both sexes -> not gated
+        "E_prostate": {"M": 700.0, "F": 2.0},  # male-only -> gate to M
+    }
+
+    gates = ddxplus._derive_sex_gates(sex_yes)  # noqa: SLF001
+
+    assert gates == {"E_preg": "F", "E_prostate": "M"}
+
+
+def test_sex_precondition_builds_predicate() -> None:
+    assert ddxplus._sex_precondition(None) is None  # noqa: SLF001
+    pred = ddxplus._sex_precondition("F")  # noqa: SLF001
+    assert pred is not None
+    assert pred.evaluate({"SEX": "F"}) is True
+    assert pred.evaluate({"SEX": "M"}) is False
+
+
+def test_build_store_adds_sex_attribute_and_seeds_it(tmp_path: Path) -> None:
+    (tmp_path / "release_evidences.json").write_text(
+        json.dumps({"E_1": {"is_antecedent": False, "data_type": "B", "question_en": "q1"}})
+    )
+    (tmp_path / "release_conditions.json").write_text(
+        json.dumps({"Condition A": {"symptoms": {"E_1": {}}, "antecedents": {}}})
+    )
+    (tmp_path / "validate.csv").write_text(
+        "PATHOLOGY,SEX,EVIDENCES\n"
+        "Condition A,F,\"['E_1']\"\n"
+        "Condition A,F,\"['E_1']\"\n"
+        'Condition A,M,"[]"\n'
+    )
+
+    store = ddxplus.build_store(cache_dir=tmp_path)
+
+    assert "SEX" in {a.id for a in store.list_attributes()}
+    sex_attr = store.get_attribute("SEX")
+    assert sex_attr.value_space == ["M", "F"]
+    # Condition A is 2/3 female in the fixture -> F more likely than M.
+    sex_cell = store.get_cell("Condition A", "SEX")
+    assert sex_cell.mean("F") > sex_cell.mean("M")
+    assert sex_cell.provenance[0].source == "SEED:ddxplus"
 
 
 def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
@@ -220,12 +265,6 @@ def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
     )
 
     for obj in store.list_objects():
-        truth = {
-            attr.id
-            for attr in store.list_attributes()
-            if store.get_cell(obj.id, attr.id).mean("yes")
-            > store.get_cell(obj.id, attr.id).mean("no")
-        }
         session = engine.start_session(SessionMode.GUESS)
         while True:
             stop, _why = engine.should_stop(session)
@@ -234,7 +273,11 @@ def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
             attr = engine.select_question(session)
             if attr is None:
                 break
-            answer = "yes" if attr.id in truth else "no"
+            cell = store.get_cell(obj.id, attr.id)
+            if attr.id == "SEX":
+                answer = "F" if cell.mean("F") > cell.mean("M") else "M"
+            else:
+                answer = "yes" if cell.mean("yes") > cell.mean("no") else "no"
             session = engine.apply_answer(session, attr.id, answer)
         ranked = engine.result(session).ranked
         top3 = [candidate.object_id for candidate in ranked[:3]]

@@ -1,8 +1,9 @@
 """Real-data ingestion from DDXPlus (CC-BY) into an independent kym InMemoryStore.
 
 Downloads and caches the DDXPlus patient-case CSV and its evidence/condition
-metadata, tallies per-condition binary-symptom yes/no counts, and seeds a
-fresh store via Learner.seed -- never bulk_put (CLAUDE.md invariant 6).
+metadata, tallies per-condition binary yes/no counts plus SEX, derives
+sex-based gating, and seeds a fresh store via Learner.seed -- never bulk_put
+(CLAUDE.md invariant 6).
 See docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md.
 """
 
@@ -20,6 +21,7 @@ from kym.learning.learner import Learner
 from kym.learning.policy import LearningPolicy
 from kym.model.attribute import Attribute
 from kym.model.object import Object
+from kym.model.predicate import Predicate
 from kym.storage.memory import InMemoryStore
 from kym.storage.seed import SeedRecord, SeedSource
 
@@ -29,6 +31,13 @@ _CONDITIONS_FILE = "release_conditions.json"
 _PATIENTS_FILE = "validate.csv"
 _SOURCE = "SEED:ddxplus"
 VALUE_SPACE: list[str] = ["yes", "no"]
+SEX_ATTR = "SEX"
+SEX_VALUES: tuple[str, str] = ("M", "F")
+# ponytail: heuristic sex-gate -- an evidence seen >SEX_GATE_MAX times in one sex
+# and <SEX_GATE_MIN in the other is treated as sex-specific. Upgrade path: a proper
+# ratio/proportion test if the dataset's balance shifts.
+SEX_GATE_MIN = 5.0
+SEX_GATE_MAX = 200.0
 
 
 def default_cache_dir() -> Path:
@@ -63,6 +72,16 @@ def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
 
 
 @dataclass(frozen=True)
+class Tallies:
+    """Everything one CSV pass produces: per-(object, attribute) value counts
+    (evidences use yes/no; the SEX attribute uses M/F), plus the derived map of
+    sex-gated evidence code -> required sex."""
+
+    cells: dict[tuple[str, str], dict[str, float]]
+    sex_gates: dict[str, str]
+
+
+@dataclass(frozen=True)
 class ConditionMeta:
     name: str
     symptom_codes: frozenset[str]
@@ -91,49 +110,74 @@ def tally_counts(
     csv_path: Path,
     conditions: dict[str, ConditionMeta],
     binary_codes: set[str],
-) -> dict[tuple[str, str], dict[str, float]]:
-    """One pass over the patient CSV: for each condition, tally yes/no counts for
-    evidences applicable to that condition (its own applicable_codes -- symptoms
-    and antecedents). Evidences not in a condition's own applicable_codes are
-    never tallied for it -- structural inapplicability, left at the ignorance
-    prior on read."""
-    tallies: dict[tuple[str, str], dict[str, float]] = {}
+) -> Tallies:
+    """One pass over the patient CSV. For each condition, tally yes/no counts for
+    its applicable binary evidences (structural inapplicability skipped), tally the
+    patient's SEX, and accumulate per-evidence yes-by-sex to derive sex gates."""
+    cells: dict[tuple[str, str], dict[str, float]] = {}
+    sex_yes: dict[str, dict[str, float]] = {}
     with csv_path.open(newline="") as f:
         for row in csv.DictReader(f):
             condition = conditions.get(row["PATHOLOGY"])
             if condition is None:
                 continue
+            sex = row["SEX"]
+            sex_bucket = cells.setdefault((condition.name, SEX_ATTR), {"M": 0.0, "F": 0.0})
+            if sex in sex_bucket:
+                sex_bucket[sex] += 1.0
             applicable = condition.applicable_codes & binary_codes
-            if not applicable:
-                continue
             present = set(ast.literal_eval(row["EVIDENCES"]))
             for code in applicable:
-                bucket = tallies.setdefault((condition.name, code), {"yes": 0.0, "no": 0.0})
-                bucket["yes" if code in present else "no"] += 1.0
-    return tallies
+                bucket = cells.setdefault((condition.name, code), {"yes": 0.0, "no": 0.0})
+                if code in present:
+                    bucket["yes"] += 1.0
+                    seen = sex_yes.setdefault(code, {"M": 0.0, "F": 0.0})
+                    if sex in seen:
+                        seen[sex] += 1.0
+                else:
+                    bucket["no"] += 1.0
+    return Tallies(cells=cells, sex_gates=_derive_sex_gates(sex_yes))
+
+
+def _derive_sex_gates(sex_yes: dict[str, dict[str, float]]) -> dict[str, str]:
+    """An evidence overwhelmingly present in one sex and near-absent in the other
+    is gated to the sex that shows it. See SEX_GATE_MIN/MAX."""
+    gates: dict[str, str] = {}
+    for code, counts in sex_yes.items():
+        m, f = counts["M"], counts["F"]
+        if max(m, f) > SEX_GATE_MAX and min(m, f) < SEX_GATE_MIN:
+            gates[code] = "F" if f > m else "M"
+    return gates
+
+
+def _sex_precondition(required_sex: str | None) -> Predicate | None:
+    if required_sex is None:
+        return None
+    return Predicate(clauses=[(SEX_ATTR, {required_sex})])
 
 
 class _DDXPlusSeedSource(SeedSource):
-    """Turns tally_counts's output into SeedRecords for Learner.seed."""
+    """Turns tallied cell counts into SeedRecords for Learner.seed. Value-agnostic:
+    evidence cells carry yes/no, the SEX cell carries M/F -- both flow through here."""
 
-    def __init__(self, tallies: dict[tuple[str, str], dict[str, float]]) -> None:
-        self._tallies = tallies
+    def __init__(self, cells: dict[tuple[str, str], dict[str, float]]) -> None:
+        self._cells = cells
 
     @property
     def source_tag(self) -> str:
         return _SOURCE
 
     def iter_records(self) -> Iterable[SeedRecord]:
-        for (condition, code), counts in self._tallies.items():
-            for value in ("yes", "no"):
-                if counts[value] <= 0:
+        for (object_id, code), counts in self._cells.items():
+            for value, count in counts.items():
+                if count <= 0:
                     continue
                 yield SeedRecord(
-                    object_id=condition,
+                    object_id=object_id,
                     attribute_id=code,
                     value=value,
-                    weight=counts[value],
-                    obs_id=f"ddxplus:{condition}:{code}:{value}",
+                    weight=count,
+                    obs_id=f"ddxplus:{object_id}:{code}:{value}",
                 )
 
 
@@ -150,11 +194,20 @@ def build_store(cache_dir: Path | None = None) -> InMemoryStore:
         for condition in conditions.values()
         for code in condition.applicable_codes & binary_codes
     }
+    tallies = tally_counts(csv_path, conditions, binary_codes)
+
     objects = [Object(id=name, labels={"display": name}) for name in conditions]
-    attributes = [Attribute(id=code, value_space=list(VALUE_SPACE)) for code in used_codes]
+    attributes = [
+        Attribute(
+            id=code,
+            value_space=list(VALUE_SPACE),
+            precondition=_sex_precondition(tallies.sex_gates.get(code)),
+        )
+        for code in used_codes
+    ]
+    attributes.append(Attribute(id=SEX_ATTR, value_space=list(SEX_VALUES)))
     store = InMemoryStore(objects=objects, attributes=attributes)
 
     learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
-    tallies = tally_counts(csv_path, conditions, binary_codes)
-    learner.seed(_DDXPlusSeedSource(tallies))
+    learner.seed(_DDXPlusSeedSource(tallies.cells))
     return store
