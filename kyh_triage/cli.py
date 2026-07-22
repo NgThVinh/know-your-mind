@@ -42,7 +42,7 @@ def _confirm(label: str) -> bool:
     try:
         return input(" confirm > ").strip().lower() == "y"
     except EOFError:
-        return True
+        return False  # ponytail: EOF = can't confirm, treat as unconfirmed (consistent with _ask)
 
 
 def _answer(question: Question, *, danger_value: str, label: str | None) -> str | None:
