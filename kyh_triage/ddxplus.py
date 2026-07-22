@@ -53,12 +53,12 @@ class EvidenceMeta:
 
 
 def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
-    """Parse release_evidences.json; keep only binary, non-antecedent evidences."""
+    """Parse release_evidences.json; keep binary evidences (symptoms and antecedents)."""
     raw = json.loads(path.read_text())
     return {
         code: EvidenceMeta(code=code, question_en=meta["question_en"])
         for code, meta in raw.items()
-        if meta["data_type"] == "B" and not meta["is_antecedent"]
+        if meta["data_type"] == "B"
     }
 
 
@@ -66,13 +66,23 @@ def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
 class ConditionMeta:
     name: str
     symptom_codes: frozenset[str]
+    antecedent_codes: frozenset[str] = frozenset()
+
+    @property
+    def applicable_codes(self) -> frozenset[str]:
+        """Symptoms and antecedents together -- the codes this condition can be tallied on."""
+        return self.symptom_codes | self.antecedent_codes
 
 
 def load_conditions(path: Path) -> dict[str, ConditionMeta]:
-    """Parse release_conditions.json; keep each condition's own symptom evidence codes."""
+    """Parse release_conditions.json; keep each condition's own symptom and antecedent codes."""
     raw = json.loads(path.read_text())
     return {
-        name: ConditionMeta(name=name, symptom_codes=frozenset(meta["symptoms"]))
+        name: ConditionMeta(
+            name=name,
+            symptom_codes=frozenset(meta["symptoms"]),
+            antecedent_codes=frozenset(meta.get("antecedents", {})),
+        )
         for name, meta in raw.items()
     }
 
@@ -92,7 +102,7 @@ def tally_counts(
             condition = conditions.get(row["PATHOLOGY"])
             if condition is None:
                 continue
-            applicable = condition.symptom_codes & binary_codes
+            applicable = condition.applicable_codes & binary_codes
             if not applicable:
                 continue
             present = set(ast.literal_eval(row["EVIDENCES"]))
@@ -135,7 +145,9 @@ def build_store(cache_dir: Path | None = None) -> InMemoryStore:
 
     binary_codes = set(evidences)
     used_codes = {
-        code for condition in conditions.values() for code in condition.symptom_codes & binary_codes
+        code
+        for condition in conditions.values()
+        for code in condition.applicable_codes & binary_codes
     }
     objects = [Object(id=name, labels={"display": name}) for name in conditions]
     attributes = [Attribute(id=code, value_space=list(VALUE_SPACE)) for code in used_codes]

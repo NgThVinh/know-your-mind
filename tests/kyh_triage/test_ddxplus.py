@@ -53,7 +53,7 @@ def test_fetch_file_skips_download_when_already_cached(
     assert path.read_text() == "already here"
 
 
-def test_load_evidences_keeps_only_binary_non_antecedent(tmp_path: Path) -> None:
+def test_load_evidences_keeps_binary_including_antecedents(tmp_path: Path) -> None:
     raw = {
         "E_1": {
             "is_antecedent": False,
@@ -65,50 +65,40 @@ def test_load_evidences_keeps_only_binary_non_antecedent(tmp_path: Path) -> None
             "data_type": "B",
             "question_en": "Do you have symptom two?",
         },
-        "E_3": {
-            "is_antecedent": True,
-            "data_type": "B",
-            "question_en": "Antecedent question",
-        },
-        "E_4": {
-            "is_antecedent": False,
-            "data_type": "M",
-            "question_en": "Multi-choice question",
-        },
+        "E_3": {"is_antecedent": True, "data_type": "B", "question_en": "Antecedent question"},
+        "E_4": {"is_antecedent": False, "data_type": "M", "question_en": "Multi-choice question"},
     }
     path = tmp_path / "release_evidences.json"
     path.write_text(json.dumps(raw))
 
     evidences = ddxplus.load_evidences(path)
 
-    assert set(evidences) == {"E_1", "E_2"}
+    # antecedent E_3 is now kept (binary); only the multi-choice E_4 is dropped.
+    assert set(evidences) == {"E_1", "E_2", "E_3"}
     assert evidences["E_1"] == ddxplus.EvidenceMeta(
         code="E_1", question_en="Do you have symptom one?"
     )
 
 
-def test_load_conditions_keeps_each_conditions_own_symptom_codes(tmp_path: Path) -> None:
+def test_load_conditions_keeps_symptoms_and_antecedents(tmp_path: Path) -> None:
     raw = {
         "Condition A": {
             "symptoms": {"E_1": {}, "E_2": {}},
             "antecedents": {"E_9": {}},
             "severity": 2,
         },
-        "Condition B": {
-            "symptoms": {"E_2": {}, "E_3": {}},
-            "antecedents": {},
-            "severity": 1,
-        },
+        "Condition B": {"symptoms": {"E_2": {}, "E_3": {}}, "antecedents": {}, "severity": 1},
     }
     path = tmp_path / "release_conditions.json"
     path.write_text(json.dumps(raw))
 
     conditions = ddxplus.load_conditions(path)
 
-    assert conditions["Condition A"] == ddxplus.ConditionMeta(
-        name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
-    )
-    assert conditions["Condition B"].symptom_codes == frozenset({"E_2", "E_3"})
+    a = conditions["Condition A"]
+    assert a.symptom_codes == frozenset({"E_1", "E_2"})
+    assert a.antecedent_codes == frozenset({"E_9"})
+    assert a.applicable_codes == frozenset({"E_1", "E_2", "E_9"})
+    assert conditions["Condition B"].antecedent_codes == frozenset()
 
 
 def test_tally_counts_counts_present_and_applicable_absent_evidences(tmp_path: Path) -> None:
@@ -153,6 +143,26 @@ def test_tally_counts_skips_evidences_not_applicable_to_the_condition(tmp_path: 
     tallies = ddxplus.tally_counts(path, conditions, binary_codes)
 
     assert tallies == {("Condition A", "E_1"): {"yes": 1.0, "no": 0.0}}
+
+
+def test_tally_counts_tallies_antecedent_codes(tmp_path: Path) -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A",
+            symptom_codes=frozenset({"E_1"}),
+            antecedent_codes=frozenset({"E_9"}),
+        ),
+    }
+    binary_codes = {"E_1", "E_9"}
+    path = tmp_path / "validate.csv"
+    path.write_text(
+        "PATHOLOGY,EVIDENCES\nCondition A,\"['E_1', 'E_9']\"\nCondition A,\"['E_1']\"\n"
+    )
+
+    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+
+    # E_9 is an antecedent but still tallied: present once, absent once.
+    assert tallies[("Condition A", "E_9")] == {"yes": 1.0, "no": 1.0}
 
 
 def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
