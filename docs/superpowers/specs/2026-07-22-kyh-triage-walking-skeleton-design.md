@@ -227,11 +227,19 @@ store  = build_triage_store()
 config = NaiveBayesConfig(confidence_threshold=<tuned, e.g. 0.8>)
 kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=config)
 engine = InferenceEngine(store=store, kernel=kernel,
-                         gating=PreconditionGating(), config=EngineConfig(max_questions=12))
+                         gating=PreconditionGating(), config=EngineConfig(max_questions=<cap>))
 ```
 
 `confidence_threshold` and `max_questions` are tuned during implementation against the seeded
-data (same tuning exercise as the toy demo); the final values are fixed in the plan.
+data (same tuning exercise as the toy demo); the final values are fixed in the plan, subject to:
+
+- **`max_questions` is a safety net, not the primary stop.** Size it with headroom above the
+  symptom pool (the pool is ~15 attributes incl. the gated one), because the near-twin constraint
+  means the engine may need several differentiating questions, and hedged answers
+  (`probably_yes` / `unknown` via `SoftLikelihood`) slow convergence further. Tuning MUST verify
+  that a normal (non-hedged and lightly-hedged) session concludes on **confidence**, with the cap
+  reached only as a fallback — a test asserts the cold-like patient stops via confidence, not the
+  cap.
 
 ## CLI (`cli.py`)
 
@@ -239,6 +247,22 @@ Interactive, stdlib-only, styled after `scripts/play.py` (ANSI redraw, numbered 
 live top-k during triage). Flow: print `DISCLAIMER` → run pre-screen questions → on escalation
 print the escalation message and exit → otherwise run triage with a live top-k table → print the
 framed differential. Run with `uv run python -m kyh_triage.cli`.
+
+The CLI provides the interactive `answer_fn` passed to both `RedFlagScreen.run` and
+`TriageSession.run`; three UX refinements live here (and only here — the orchestrator stays
+deterministic and unaware of them):
+
+- **Fat-finger confirmation on red flags.** When the user answers a red-flag question with its
+  `danger_value`, the CLI re-prompts once ("You answered yes to <symptom> — is that correct?")
+  before returning the answer. Only a confirmed danger answer is returned to the screen, so a
+  mistyped keypress cannot lock the user out. The orchestrator's "first positive → escalate"
+  contract is unchanged; it simply receives an intentional answer. (This confirmation is a CLI
+  concern; headless/test `answer_fn`s do not perform it, keeping tests deterministic.)
+- **Pinned disclaimer.** Because the CLI redraws with ANSI clear+home each loop, the `DISCLAIMER`
+  is rendered as part of the redrawn top-of-screen header on every frame, so it stays visible
+  throughout the session rather than scrolling out of view after the first screen.
+- **Escalation output** routes through `framing.escalation_message(...)`; the differential through
+  `framing.format_differential(...)` — the CLI adds no medical copy of its own.
 
 ## Testing
 
