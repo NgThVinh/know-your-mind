@@ -6,8 +6,10 @@ fresh store via Learner.update_cell -- never bulk_put (CLAUDE.md invariant 6).
 See docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md.
 """
 
+import json
 import os
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 
 _BASE_URL = "https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main"
@@ -26,3 +28,19 @@ def fetch_file(name: str, cache_dir: Path) -> Path:
     if not dest.exists():
         urllib.request.urlretrieve(f"{_BASE_URL}/{name}", dest)  # noqa: S310
     return dest
+
+
+@dataclass(frozen=True)
+class EvidenceMeta:
+    code: str
+    question_en: str
+
+
+def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
+    """Parse release_evidences.json; keep only binary, non-antecedent evidences."""
+    raw = json.loads(path.read_text())
+    return {
+        code: EvidenceMeta(code=code, question_en=meta["question_en"])
+        for code, meta in raw.items()
+        if meta["data_type"] == "B" and not meta["is_antecedent"]
+    }

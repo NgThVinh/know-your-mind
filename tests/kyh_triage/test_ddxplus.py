@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import pytest
@@ -43,3 +44,37 @@ def test_fetch_file_skips_download_when_already_cached(
     path = ddxplus.fetch_file("thing.json", tmp_path)
 
     assert path.read_text() == "already here"
+
+
+def test_load_evidences_keeps_only_binary_non_antecedent(tmp_path: Path) -> None:
+    raw = {
+        "E_1": {
+            "is_antecedent": False,
+            "data_type": "B",
+            "question_en": "Do you have symptom one?",
+        },
+        "E_2": {
+            "is_antecedent": False,
+            "data_type": "B",
+            "question_en": "Do you have symptom two?",
+        },
+        "E_3": {
+            "is_antecedent": True,
+            "data_type": "B",
+            "question_en": "Antecedent question",
+        },
+        "E_4": {
+            "is_antecedent": False,
+            "data_type": "M",
+            "question_en": "Multi-choice question",
+        },
+    }
+    path = tmp_path / "release_evidences.json"
+    path.write_text(json.dumps(raw))
+
+    evidences = ddxplus.load_evidences(path)
+
+    assert set(evidences) == {"E_1", "E_2"}
+    assert evidences["E_1"] == ddxplus.EvidenceMeta(
+        code="E_1", question_en="Do you have symptom one?"
+    )
