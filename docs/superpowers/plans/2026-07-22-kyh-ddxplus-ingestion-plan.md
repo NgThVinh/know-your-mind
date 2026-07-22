@@ -18,9 +18,16 @@ new dependency. Existing `kym` core: `Learner`, `LearningPolicy`, `LearnerConfig
 
 ## Global Constraints
 
-- **Never use `bulk_put` for domain ingestion.** All counts enter through `Learner.update_cell`,
-  provenance-tagged `source="SEED:ddxplus"` (CLAUDE.md invariant 6; `docs/kyh-data-sources.md`).
-- **`kym/` is frozen.** This slice touches only `kyh_triage/` and `tests/kyh_triage/`.
+- **Never use `bulk_put` for domain ingestion.** All counts enter through `Learner.update_cell`
+  (Tasks 1-6) or `Learner.seed` (Task 8, which itself calls `update_cell`), provenance-tagged
+  `source="SEED:ddxplus"` (CLAUDE.md invariant 6; `docs/kyh-data-sources.md`).
+- **`kym/` is frozen — except Task 7.** Tasks 1-6 touch only `kyh_triage/` and `tests/kyh_triage/`.
+  Task 7 is a deliberate, reviewed, user-approved break of the freeze (CLAUDE.md: "changing them
+  is a deliberate, reviewed break") to add `SeedSource`/`Learner.seed`, which `architecture.md`
+  section 10 specifies as the Phase 1 bulk-ingestion path but which was never actually built
+  (`kym/storage/` has only `base.py`/`memory.py`; `Learner` has no `seed` method). Task 7's code is
+  a verbatim-as-possible transcription of architecture.md section 10's own reference
+  implementation — no new design, just building what was already specified and frozen-but-missing.
 - **Scope:** all 49 pathologies; symptoms only (`is_antecedent == False`); binary evidences only
   (`data_type == "B"`); runtime download with local caching, no committed data files.
 - **Structural inapplicability:** never write a cell for a (condition, evidence) pair where the
@@ -682,13 +689,350 @@ git commit -m "test(kyh): prove DDXPlus ingestion drives a real triage session"
 
 ---
 
+### Task 7: Add `SeedSource`/`Learner.seed` to the frozen core
+
+**Files:**
+- Create: `kym/storage/seed.py`
+- Modify: `kym/learning/learner.py`
+- Test: `tests/storage/test_seed.py`
+- Test: `tests/learning/test_learner.py`
+
+**Interfaces:**
+- Produces: `SeedRecord` (frozen dataclass: `object_id: str`, `attribute_id: str`, `value: str`,
+  `weight: float | None = None`, `obs_id: str | None = None`), `SeedSource` (ABC:
+  `source_tag: str` property, `iter_records() -> Iterable[SeedRecord]`), `Learner.seed(self,
+  source: SeedSource, default_weight: float = 1.0) -> None`.
+
+This task builds exactly what `architecture.md` section 10 already specifies — read that section
+before starting; the code below is a direct transcription of its reference implementation, not a
+new design.
+
+- [ ] **Step 1: Write the failing tests**
+
+Create `tests/storage/test_seed.py`:
+
+```python
+import pytest
+
+from kym.storage.seed import SeedRecord, SeedSource
+
+
+def test_seed_record_defaults() -> None:
+    record = SeedRecord(object_id="o1", attribute_id="a1", value="yes")
+    assert record.weight is None
+    assert record.obs_id is None
+
+
+def test_seed_source_cannot_be_instantiated_directly() -> None:
+    with pytest.raises(TypeError):
+        SeedSource()  # type: ignore[abstract]
+```
+
+Append to `tests/learning/test_learner.py`. First add these imports to the top of the file,
+alongside the existing imports (ruff's `E402` requires all imports before other code):
+
+```python
+from collections.abc import Iterable
+
+from kym.storage.seed import SeedRecord, SeedSource
+```
+
+Then append this helper class and these test functions at the end of the file. Reuse the
+existing `_store()` and `_learner()` helpers already defined earlier in this file — do not
+redefine them:
+
+```python
+class _FakeSeedSource(SeedSource):
+    def __init__(self, records: list[SeedRecord], tag: str = "SEED:fake") -> None:
+        self._records = records
+        self._tag = tag
+
+    @property
+    def source_tag(self) -> str:
+        return self._tag
+
+    def iter_records(self) -> Iterable[SeedRecord]:
+        return list(self._records)
+
+
+def test_seed_applies_records_through_update_cell() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [
+            SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1"),
+            SeedRecord(object_id="o2", attribute_id="a1", value="no", obs_id="s:2"),
+        ]
+    )
+
+    learner.seed(source, default_weight=2.0)
+
+    cell1 = store.get_cell("o1", "a1")
+    assert cell1.counts == {"yes": 5.0}
+    assert cell1.provenance[0].source == "SEED:fake"
+    assert cell1.provenance[0].obs_id == "s:1"
+    cell2 = store.get_cell("o2", "a1")
+    assert cell2.counts == {"no": 2.0}  # weight=None falls back to default_weight
+    assert cell2.provenance[0].source == "SEED:fake"
+
+
+def test_seed_dedups_on_rerun_like_update_cell() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1")]
+    )
+
+    learner.seed(source)
+    learner.seed(source)  # re-ingest is a no-op, per architecture.md section 10
+
+    assert store.get_cell("o1", "a1").counts == {"yes": 5.0}
+
+
+def test_seed_then_retract_source_reverses_it() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1")]
+    )
+    learner.seed(source)
+
+    learner.retract_source(source.source_tag)
+
+    assert store.get_cell("o1", "a1").counts == {"yes": 0.0}
+```
+
+The existing `_store()` helper defines `objects = [Object(id="o1"), Object(id="o2")]` and
+`attributes = [Attribute(id="a1", value_space=["yes", "no"])]` — both `o1` and `o2` exist with no
+cell written for `a1` yet, so the two `SeedRecord`s above target valid, previously-empty cells.
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/storage/test_seed.py tests/learning/test_learner.py -v`
+Expected: `test_seed.py` fails with `ModuleNotFoundError: No module named 'kym.storage.seed'`;
+the new `test_learner.py` tests fail the same way once that import is added.
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Create `kym/storage/seed.py`:
+
+```python
+"""Bulk-ingestion abstraction for dataset seeding. See architecture.md section 10:
+seeding is just bulk learning -- a SeedSource yields provenance-tagged count
+additions, and Learner.seed applies them through the same update_cell path as
+any other write, so seeding inherits dedup, the gamma forgetting rule,
+provenance logging, and the lock policy for free."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Iterable
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class SeedRecord:
+    """One provenance-tagged count addition. `weight=None` defers to the
+    caller's `Learner.seed(default_weight=...)`."""
+
+    object_id: str
+    attribute_id: str
+    value: str
+    weight: float | None = None
+    obs_id: str | None = None
+
+
+class SeedSource(ABC):
+    """A streamed source of SeedRecords. `source_tag` is the provenance label
+    LearningPolicy.locked_sources checks -- it identifies the source, not each
+    record. Use "SEED:<name>"."""
+
+    @property
+    @abstractmethod
+    def source_tag(self) -> str: ...
+
+    @abstractmethod
+    def iter_records(self) -> Iterable[SeedRecord]: ...
+```
+
+In `kym/learning/learner.py`, add this import alongside the existing imports (alphabetical order:
+after `from kym.storage.base import KnowledgeStore`):
+
+```python
+from kym.storage.seed import SeedSource
+```
+
+Add this method to the `Learner` class, immediately after `update_cell`:
+
+```python
+    def seed(self, source: SeedSource, default_weight: float = 1.0) -> None:
+        for r in source.iter_records():
+            self.update_cell(
+                r.object_id,
+                r.attribute_id,
+                r.value,
+                weight=r.weight if r.weight is not None else default_weight,
+                source=source.source_tag,
+                obs_id=r.obs_id,
+            )
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/storage/test_seed.py tests/learning/test_learner.py -v`
+Expected: all passed (2 new in `test_seed.py`, 3 new in `test_learner.py`, all prior tests in
+`test_learner.py` still passing).
+
+- [ ] **Step 5: Run the whole-repo gates, lint, and commit**
+
+```bash
+uv run pytest -q
+uv run ruff check kym tests
+uv run ruff format --check kym tests
+uv run ty check kym
+git add kym/storage/seed.py kym/learning/learner.py tests/storage/test_seed.py tests/learning/test_learner.py
+git commit -m "feat(kym): add SeedSource and Learner.seed (architecture.md section 10)
+
+Deliberate, reviewed break of the Phase 1 freeze: architecture.md
+specifies SeedSource/Learner.seed as the bulk-ingestion path, but it
+was never built. Transcribes the doc's own reference implementation.
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
+```
+
+---
+
+### Task 8: Refactor `ddxplus.build_store` onto `Learner.seed`
+
+**Files:**
+- Modify: `kyh_triage/ddxplus.py`
+
+**Interfaces:**
+- Consumes: `SeedRecord`/`SeedSource` (Task 7), `Learner.seed` (Task 7), `tally_counts` (Task 4).
+- No new public interfaces — `build_store`'s signature and return type are unchanged. This is an
+  internal refactor: same observable behavior, routed through the new abstraction instead of a
+  manual `update_cell` loop.
+
+The existing `tests/kyh_triage/test_ddxplus.py::test_build_store_seeds_cells_from_tallied_counts`
+and `test_build_store_drives_every_condition_into_its_own_top_3` (Tasks 5 and 6) must keep passing
+unchanged — they assert on `build_store`'s observable output (cells, provenance, differential
+behavior), not on how it gets there, and `Learner.seed` forwards to the exact same `update_cell`
+call with the exact same arguments (`source=source_tag`, `obs_id=r.obs_id`, same weight), so
+behavior is identical. No test changes are needed or expected in this task; if either existing
+test fails after the refactor, that is a real regression to investigate, not something to work
+around.
+
+- [ ] **Step 1: Confirm the tests you must not break still pass before touching anything**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: all passing (this is your baseline — Task 6's real-network test will re-download from
+cache and take a few seconds, not the original ~105s, since the files are already cached from
+Task 6's run).
+
+- [ ] **Step 2: Replace the manual `update_cell` loop with a `SeedSource`**
+
+In `kyh_triage/ddxplus.py`, add these imports alongside the existing ones:
+
+```python
+from collections.abc import Iterable
+
+from kym.storage.seed import SeedRecord, SeedSource
+```
+
+Add this class after the `tally_counts` function and before `build_store`:
+
+```python
+class _DDXPlusSeedSource(SeedSource):
+    """Turns tally_counts's output into SeedRecords for Learner.seed."""
+
+    def __init__(self, tallies: dict[tuple[str, str], dict[str, float]]) -> None:
+        self._tallies = tallies
+
+    @property
+    def source_tag(self) -> str:
+        return _SOURCE
+
+    def iter_records(self) -> Iterable[SeedRecord]:
+        for (condition, code), counts in self._tallies.items():
+            for value in ("yes", "no"):
+                if counts[value] <= 0:
+                    continue
+                yield SeedRecord(
+                    object_id=condition,
+                    attribute_id=code,
+                    value=value,
+                    weight=counts[value],
+                    obs_id=f"ddxplus:{condition}:{code}:{value}",
+                )
+```
+
+Replace the body of `build_store` from the `learner = Learner(...)` line onward. Before:
+
+```python
+    learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
+    tallies = tally_counts(csv_path, conditions, binary_codes)
+    for (condition, code), counts in tallies.items():
+        for value in ("yes", "no"):
+            if counts[value] <= 0:
+                continue
+            learner.update_cell(
+                condition,
+                code,
+                value,
+                weight=counts[value],
+                source=_SOURCE,
+                obs_id=f"ddxplus:{condition}:{code}:{value}",
+            )
+    return store
+```
+
+After:
+
+```python
+    learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
+    tallies = tally_counts(csv_path, conditions, binary_codes)
+    learner.seed(_DDXPlusSeedSource(tallies))
+    return store
+```
+
+- [ ] **Step 3: Run the tests to confirm nothing broke**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: all passing, identical results to Step 1's baseline (the real-network test should hit
+the cache from the earlier run and finish in a few seconds, not ~105s — if it re-downloads, the
+cache directory may have been cleared; that's fine, just slower, not a failure).
+
+- [ ] **Step 4: Run the whole-repo gates and commit**
+
+```bash
+uv run pytest -q
+uv run ruff check kyh_triage tests
+uv run ruff format --check kyh_triage tests
+uv run ty check kyh_triage
+git add kyh_triage/ddxplus.py
+git commit -m "refactor(kyh): route DDXPlus ingestion through Learner.seed
+
+Same observable behavior (identical update_cell calls under the
+hood) -- now expressed as a SeedSource, matching architecture.md
+section 10's intended ingestion shape for every future source.
+
+Co-Authored-By: Claude Sonnet 5 <noreply@anthropic.com>"
+```
+
+---
+
 ## Definition of Done
 
 - `kyh_triage/ddxplus.py` exists with `default_cache_dir`, `fetch_file`, `EvidenceMeta`,
-  `load_evidences`, `ConditionMeta`, `load_conditions`, `tally_counts`, `build_store`.
+  `load_evidences`, `ConditionMeta`, `load_conditions`, `tally_counts`, `build_store`, and (after
+  Task 8) `_DDXPlusSeedSource`.
 - `tests/kyh_triage/test_ddxplus.py` has 8 tests: 2 fetch/cache, 1 evidence parsing, 1 condition
   parsing, 2 tally, 1 store-building (all four offline/fast), plus 1 real-network proof test.
+- `kym/storage/seed.py` exists with `SeedRecord`/`SeedSource`; `kym/learning/learner.py` has
+  `Learner.seed`; both are covered by `tests/storage/test_seed.py` and additions to
+  `tests/learning/test_learner.py`.
+- `kyh_triage/ddxplus.py`'s `build_store` ingests through `Learner.seed`, not a manual
+  `update_cell` loop — matching `architecture.md` section 10's intended shape for every future
+  source (HPO, GBD-VN, ...).
 - `kyh_triage/schema.py` and `kyh_triage/cli.py` are unmodified — the curated demo is untouched.
-- `uv run pytest -q`, `uv run ruff check kyh_triage tests`, `uv run ruff format --check kyh_triage
-  tests`, and `uv run ty check kyh_triage` are all clean.
+- `uv run pytest -q`, `uv run ruff check kym kyh_triage tests`, `uv run ruff format --check kym
+  kyh_triage tests`, and `uv run ty check kym kyh_triage` are all clean.
 - Every count in the ingested store traces to a `Provenance` entry tagged `source="SEED:ddxplus"`.
