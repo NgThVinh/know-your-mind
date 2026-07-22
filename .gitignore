@@ -11,3 +11,6 @@ build/
 .mypy_cache/
 .pytest_cache/
 .claude/
+
+# Local git worktrees for isolated agent work.
+.worktrees/
