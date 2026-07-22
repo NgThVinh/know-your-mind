@@ -62,7 +62,12 @@ def _prompt(attribute: Attribute) -> str | None:
 
 def main() -> int:
     store = build_toy_store()
-    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
+    # 0.8, not the core default 0.9: SoftLikelihood's fixed match/mismatch
+    # ratio means a single answer never moves the odds more than ~5x, so a
+    # 0.9 bar demands several corroborating questions even once a guess is
+    # obvious. Demo-only tuning; kym/config.py's default is untouched.
+    config = NaiveBayesConfig(confidence_threshold=0.8)
+    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=config)
     engine = InferenceEngine(
         store=store, kernel=kernel, gating=PreconditionGating(), config=EngineConfig()
     )
