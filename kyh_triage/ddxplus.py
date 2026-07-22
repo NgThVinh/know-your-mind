@@ -11,6 +11,7 @@ import csv
 import json
 import os
 import urllib.request
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from kym.learning.policy import LearningPolicy
 from kym.model.attribute import Attribute
 from kym.model.object import Object
 from kym.storage.memory import InMemoryStore
+from kym.storage.seed import SeedRecord, SeedSource
 
 _BASE_URL = "https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main"
 _EVIDENCES_FILE = "release_evidences.json"
@@ -100,6 +102,30 @@ def tally_counts(
     return tallies
 
 
+class _DDXPlusSeedSource(SeedSource):
+    """Turns tally_counts's output into SeedRecords for Learner.seed."""
+
+    def __init__(self, tallies: dict[tuple[str, str], dict[str, float]]) -> None:
+        self._tallies = tallies
+
+    @property
+    def source_tag(self) -> str:
+        return _SOURCE
+
+    def iter_records(self) -> Iterable[SeedRecord]:
+        for (condition, code), counts in self._tallies.items():
+            for value in ("yes", "no"):
+                if counts[value] <= 0:
+                    continue
+                yield SeedRecord(
+                    object_id=condition,
+                    attribute_id=code,
+                    value=value,
+                    weight=counts[value],
+                    obs_id=f"ddxplus:{condition}:{code}:{value}",
+                )
+
+
 def build_store(cache_dir: Path | None = None) -> InMemoryStore:
     """Download (if needed), parse, tally, and seed an independent InMemoryStore from DDXPlus."""
     cache = cache_dir if cache_dir is not None else default_cache_dir()
@@ -117,16 +143,5 @@ def build_store(cache_dir: Path | None = None) -> InMemoryStore:
 
     learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
     tallies = tally_counts(csv_path, conditions, binary_codes)
-    for (condition, code), counts in tallies.items():
-        for value in ("yes", "no"):
-            if counts[value] <= 0:
-                continue
-            learner.update_cell(
-                condition,
-                code,
-                value,
-                weight=counts[value],
-                source=_SOURCE,
-                obs_id=f"ddxplus:{condition}:{code}:{value}",
-            )
+    learner.seed(_DDXPlusSeedSource(tallies))
     return store
