@@ -102,3 +102,47 @@ def test_load_conditions_keeps_each_conditions_own_symptom_codes(tmp_path: Path)
         name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
     )
     assert conditions["Condition B"].symptom_codes == frozenset({"E_2", "E_3"})
+
+
+def test_tally_counts_counts_present_and_applicable_absent_evidences(tmp_path: Path) -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
+        ),
+        "Condition B": ddxplus.ConditionMeta(
+            name="Condition B", symptom_codes=frozenset({"E_2", "E_3"})
+        ),
+    }
+    binary_codes = {"E_1", "E_2", "E_3"}
+    path = tmp_path / "validate.csv"
+    path.write_text(
+        "PATHOLOGY,EVIDENCES\n"
+        "Condition A,\"['E_1']\"\n"
+        "Condition A,\"['E_2']\"\n"
+        'Condition A,"[]"\n'
+        "Condition B,\"['E_2', 'E_3']\"\n"
+    )
+
+    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+
+    assert tallies == {
+        ("Condition A", "E_1"): {"yes": 1.0, "no": 2.0},
+        ("Condition A", "E_2"): {"yes": 1.0, "no": 2.0},
+        ("Condition B", "E_2"): {"yes": 1.0, "no": 0.0},
+        ("Condition B", "E_3"): {"yes": 1.0, "no": 0.0},
+    }
+
+
+def test_tally_counts_skips_evidences_not_applicable_to_the_condition(tmp_path: Path) -> None:
+    # E_3 is not in Condition A's own symptom_codes -- structurally inapplicable,
+    # never tallied for Condition A even though it's a valid binary code.
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(name="Condition A", symptom_codes=frozenset({"E_1"})),
+    }
+    binary_codes = {"E_1", "E_3"}
+    path = tmp_path / "validate.csv"
+    path.write_text("PATHOLOGY,EVIDENCES\nCondition A,\"['E_1', 'E_3']\"\n")
+
+    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+
+    assert tallies == {("Condition A", "E_1"): {"yes": 1.0, "no": 0.0}}

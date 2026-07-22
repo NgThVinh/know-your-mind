@@ -6,6 +6,8 @@ fresh store via Learner.update_cell -- never bulk_put (CLAUDE.md invariant 6).
 See docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md.
 """
 
+import ast
+import csv
 import json
 import os
 import urllib.request
@@ -59,3 +61,28 @@ def load_conditions(path: Path) -> dict[str, ConditionMeta]:
         name: ConditionMeta(name=name, symptom_codes=frozenset(meta["symptoms"]))
         for name, meta in raw.items()
     }
+
+
+def tally_counts(
+    csv_path: Path,
+    conditions: dict[str, ConditionMeta],
+    binary_codes: set[str],
+) -> dict[tuple[str, str], dict[str, float]]:
+    """One pass over the patient CSV: for each condition, tally yes/no counts for
+    evidences applicable to that condition (its own binary symptom codes).
+    Evidences not in a condition's own symptom_codes are never tallied for it --
+    structural inapplicability, left at the ignorance prior on read."""
+    tallies: dict[tuple[str, str], dict[str, float]] = {}
+    with csv_path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            condition = conditions.get(row["PATHOLOGY"])
+            if condition is None:
+                continue
+            applicable = condition.symptom_codes & binary_codes
+            if not applicable:
+                continue
+            present = set(ast.literal_eval(row["EVIDENCES"]))
+            for code in applicable:
+                bucket = tallies.setdefault((condition.name, code), {"yes": 0.0, "no": 0.0})
+                bucket["yes" if code in present else "no"] += 1.0
+    return tallies
