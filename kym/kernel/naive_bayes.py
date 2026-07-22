@@ -32,9 +32,7 @@ class NaiveBayesKernel(InferenceKernel):
         self._config = config
 
     def init_belief(self, candidates: set[str], priors: dict[str, float]) -> BeliefState:
-        floored = {
-            o: max(priors.get(o, 0.0), self._config.prior_floor) for o in candidates
-        }
+        floored = {o: max(priors.get(o, 0.0), self._config.prior_floor) for o in candidates}
         total = sum(floored.values())
         return NaiveBayesBelief({o: v / total for o, v in floored.items()})
 
@@ -45,8 +43,7 @@ class NaiveBayesKernel(InferenceKernel):
         for object_id, prior_score in belief.scores.items():
             cell = self._store.get_cell(object_id, attribute_id)
             evidence = sum(
-                cell.mean(v) * self._likelihood.likelihood(v, answer)
-                for v in attribute.value_space
+                cell.mean(v) * self._likelihood.likelihood(v, answer) for v in attribute.value_space
             )
             raw[object_id] = prior_score * evidence
         total = sum(raw.values())
