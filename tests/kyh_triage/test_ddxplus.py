@@ -250,6 +250,40 @@ def test_build_store_adds_sex_attribute_and_seeds_it(tmp_path: Path) -> None:
     assert sex_cell.provenance[0].source == "SEED:ddxplus"
 
 
+def test_ddxplus_gating_excludes_the_other_sex() -> None:
+    try:
+        store = ddxplus.build_store()
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"DDXPlus download unavailable: {exc}")
+
+    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
+    engine = InferenceEngine(
+        store=store,
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
+
+    # Female-only evidences, gated to SEX=F (True for F, False for M).
+    gated_female = {
+        a.id
+        for a in store.list_attributes()
+        if a.precondition is not None
+        and a.precondition.evaluate({"SEX": "F"})
+        and not a.precondition.evaluate({"SEX": "M"})
+    }
+    # Sanity: the known DDXPlus female-only codes are among the derived gates.
+    assert {"E_167", "E_145", "E_163", "E_100"} <= gated_female
+
+    male = engine.apply_answer(engine.start_session(SessionMode.GUESS), "SEX", "M")
+    male_eligible = {a.id for a in engine.eligible_attributes(male)}
+    assert not (gated_female & male_eligible), "female-only evidence eligible despite SEX=M"
+
+    female = engine.apply_answer(engine.start_session(SessionMode.GUESS), "SEX", "F")
+    female_eligible = {a.id for a in engine.eligible_attributes(female)}
+    assert gated_female <= female_eligible, "female-only evidence should be eligible for SEX=F"
+
+
 def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
     try:
         store = ddxplus.build_store()

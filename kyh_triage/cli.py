@@ -16,6 +16,7 @@ from kyh_triage.triage import build_engine
 from kym.config import EngineConfig, NaiveBayesConfig
 from kym.engine.gating import PreconditionGating
 from kym.engine.inference import InferenceEngine
+from kym.engine.session import Session
 from kym.kernel.base import Candidate
 from kym.kernel.likelihood import SoftLikelihood
 from kym.kernel.naive_bayes import NaiveBayesKernel
@@ -93,6 +94,30 @@ def _format_top_k(ranked: list[Candidate], names: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
+def _run_prescreen() -> int | None:
+    """Red-flag pre-screen; returns 0 (escalated/ended) or None (clear, continue)."""
+    for flag in RED_FLAGS:
+        q = Question(id=flag.id, prompt=flag.prompt, value_space=list(flag.value_space))
+        answer = _answer(q, _RED_FLAG_SCALE, danger_value=flag.danger_value, label=flag.label)
+        if answer is None:
+            print("\n (ended)")
+            return 0
+        if answer == flag.danger_value:
+            print(_CLEAR + _header())
+            print("\n" + framing.escalation_message(flag.label))
+            return 0
+    return None
+
+
+def _apply_sex(engine: InferenceEngine, session: Session) -> Session | None:
+    """Ask SEX once upfront for the DDXPlus path; return updated session or None on quit."""
+    sex_q = Question(id="SEX", prompt="What is your biological sex?", value_space=["M", "F"])
+    sex_ans = _ask(sex_q, [("male", "M"), ("female", "F")])
+    if sex_ans is None:
+        return None
+    return engine.apply_answer(session, "SEX", sex_ans)
+
+
 def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:
     """Uncapped engine for the DDXPlus store -- the curated demo's MAX_QUESTIONS=15
     tuning was measured to under-converge on this store's larger attribute space
@@ -142,19 +167,17 @@ def main(argv: list[str] | None = None) -> int:
     # 1. Emergency pre-screen (with fat-finger confirmation) -- opt-in via --full.
     print(_CLEAR + _header())
     if args.full:
-        for flag in RED_FLAGS:
-            q = Question(id=flag.id, prompt=flag.prompt, value_space=list(flag.value_space))
-            answer = _answer(q, _RED_FLAG_SCALE, danger_value=flag.danger_value, label=flag.label)
-            if answer is None:
-                print("\n (ended)")
-                return 0
-            if answer == flag.danger_value:
-                print(_CLEAR + _header())
-                print("\n" + framing.escalation_message(flag.label))
-                return 0
+        rc = _run_prescreen()
+        if rc is not None:
+            return rc
 
     # 2. Belief-driven questioning with a live top-k.
     session = engine.start_session(SessionMode.GUESS)
+    if args.ddxplus:
+        session = _apply_sex(engine, session)
+        if session is None:
+            print("\n (ended)")
+            return 0
     while True:
         ranked = engine.result(session).ranked
         stop, _why = engine.should_stop(session)
