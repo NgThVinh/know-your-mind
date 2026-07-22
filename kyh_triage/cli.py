@@ -1,7 +1,10 @@
 """Interactive triage demo. Pinned non-diagnostic disclaimer, emergency
 pre-screen with fat-finger confirmation, then belief-driven questioning with a
-live top-k view. Pure stdlib. Run: uv run python -m kyh_triage.cli"""
+live top-k view. Pure stdlib. Run: uv run python -m kyh_triage.cli
+Pass --full to include the red-flag pre-screen; by default it's skipped so the
+demo goes straight to triage."""
 
+import argparse
 import sys
 
 from kyh_triage import framing, schema
@@ -63,22 +66,34 @@ def _format_top_k(ranked: list[Candidate]) -> str:
     return "\n".join(lines)
 
 
-def main() -> int:
+def _parse_args(argv: list[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Know-Your-Health triage demo")
+    parser.add_argument(
+        "--full",
+        action="store_true",
+        help="include the emergency red-flag pre-screen before triage (skipped by default)",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parse_args(argv)
     store = schema.build_triage_store()
     engine = build_engine(store)
 
-    # 1. Emergency pre-screen (with fat-finger confirmation).
+    # 1. Emergency pre-screen (with fat-finger confirmation) -- opt-in via --full.
     print(_CLEAR + _header())
-    for flag in RED_FLAGS:
-        q = Question(id=flag.id, prompt=flag.prompt, value_space=list(flag.value_space))
-        answer = _answer(q, danger_value=flag.danger_value, label=flag.label)
-        if answer is None:
-            print("\n (ended)")
-            return 0
-        if answer == flag.danger_value:
-            print(_CLEAR + _header())
-            print("\n" + framing.escalation_message(flag.label))
-            return 0
+    if args.full:
+        for flag in RED_FLAGS:
+            q = Question(id=flag.id, prompt=flag.prompt, value_space=list(flag.value_space))
+            answer = _answer(q, danger_value=flag.danger_value, label=flag.label)
+            if answer is None:
+                print("\n (ended)")
+                return 0
+            if answer == flag.danger_value:
+                print(_CLEAR + _header())
+                print("\n" + framing.escalation_message(flag.label))
+                return 0
 
     # 2. Belief-driven questioning with a live top-k.
     session = engine.start_session(SessionMode.GUESS)

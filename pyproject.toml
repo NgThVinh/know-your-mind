@@ -7,6 +7,7 @@ dependencies = []
 
 [project.scripts]
 kym = "kym.cli:main"
+kyh = "kyh_triage.cli:main"
 
 [dependency-groups]
 dev = [{ include-group = "lint" }, { include-group = "test" }]
