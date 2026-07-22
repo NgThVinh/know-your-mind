@@ -71,17 +71,44 @@ missing/unasked question:
 - present in a patient's `EVIDENCES` → **yes** tally
 - applicable to the pathology but absent from `EVIDENCES` → **no** tally
 
-One pass over `validate.csv` builds `{(condition, evidence): {"yes": n, "no": n}}`. Then, per
-populated cell, two `Learner.update_cell` calls:
+One pass over `validate.csv` builds `{(condition, evidence): {"yes": n, "no": n}}`.
+
+**Update (post-implementation):** while building this slice, `docs/architecture.md` section 10
+turned out to specify a `SeedSource`/`Learner.seed` bulk-ingestion abstraction as the Phase 1
+design — never actually built. That gap was fixed as a deliberate, reviewed break of the core
+freeze (`kym/storage/seed.py`, `Learner.seed`), and `build_store` was refactored onto it. Per
+populated cell, the tallies become two `SeedRecord`s (skipping zero counts), yielded by a
+`_DDXPlusSeedSource(SeedSource)` and applied via a single `learner.seed(...)` call:
 
 ```python
-learner.update_cell(condition, evidence, "yes", weight=yes_n, source="SEED:ddxplus",
-                     obs_id=f"ddxplus:{condition}:{evidence}:yes")
-learner.update_cell(condition, evidence, "no", weight=no_n, source="SEED:ddxplus",
-                     obs_id=f"ddxplus:{condition}:{evidence}:no")
+class _DDXPlusSeedSource(SeedSource):
+    def __init__(self, tallies: dict[tuple[str, str], dict[str, float]]) -> None:
+        self._tallies = tallies
+
+    @property
+    def source_tag(self) -> str:
+        return _SOURCE  # "SEED:ddxplus"
+
+    def iter_records(self) -> Iterable[SeedRecord]:
+        for (condition, code), counts in self._tallies.items():
+            for value in ("yes", "no"):
+                if counts[value] <= 0:
+                    continue
+                yield SeedRecord(
+                    object_id=condition, attribute_id=code, value=value,
+                    weight=counts[value], obs_id=f"ddxplus:{condition}:{code}:{value}",
+                )
+
+learner.seed(_DDXPlusSeedSource(tallies))
 ```
 
-~49 conditions × ~10-30 applicable binary symptoms each ⇒ on the order of 2,000 calls total, not
+`Learner.seed` forwards each record to the exact same `update_cell(object_id, attribute_id, value,
+weight, source, obs_id)` call this section originally specified — same counts, same provenance tag,
+same `obs_id` — so every guarantee below (idempotent re-ingest, ~2,000 calls not ~1.3M) still holds
+unchanged; only the entry point moved from a manual loop to the shared `SeedSource` shape that
+every future source (HPO, GBD-VN) will also use.
+
+~49 conditions × ~10-30 applicable binary symptoms each ⇒ on the order of 2,000 records total, not
 one call per patient row (~1.3M). The `obs_id` makes re-running ingestion against the same store
 idempotent (matches the pattern already documented in `docs/kyh-data-sources.md`).
 
@@ -94,6 +121,7 @@ Single file, `kyh_triage/ddxplus.py` (per earlier decision), exposing:
 - `load_conditions(path: Path) -> dict[str, ConditionMeta]`
 - `tally_counts(csv_path, conditions, binary_codes) -> dict[tuple[str, str], dict[str, float]]`
 - `build_store(cache_dir: Path | None = None) -> InMemoryStore`
+- `_DDXPlusSeedSource(SeedSource)` — internal; turns `tally_counts`'s output into `SeedRecord`s.
 
 `Object.id` and `Attribute.id` use DDXPlus's own strings directly (e.g. `"Spontaneous
 pneumothorax"`, `"E_91"`) — ids are unconstrained strings in `kym`, so no slugging step is needed.
@@ -101,7 +129,8 @@ pneumothorax"`, `"E_91"`) — ids are unconstrained strings in `kym`, so no slug
 `build_store` constructs the `InMemoryStore` with one `Object` per condition (49) and one
 `Attribute` per binary evidence that appears in *any* condition's `symptoms` dict (schema is
 fixed at `InMemoryStore` construction — see `kym/storage/memory.py`), then wraps it with a
-`Learner(store, LearningPolicy(), LearnerConfig())` to apply the tallied counts.
+`Learner(store, LearningPolicy(), LearnerConfig())` and seeds it via `Learner.seed`
+(`kym/storage/seed.py`, `kym/learning/learner.py`) instead of calling `update_cell` directly.
 
 ## Testing
 
