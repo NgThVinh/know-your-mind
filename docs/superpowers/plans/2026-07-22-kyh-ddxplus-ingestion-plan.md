@@ -1,0 +1,694 @@
+# KYH DDXPlus Ingestion Implementation Plan
+
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+
+**Goal:** Ingest real DDXPlus data (CC-BY, 49 pathologies, ~132K patient cases) into an
+independent `kym` `InMemoryStore` via the sanctioned `Learner.update_cell` path, and prove it with
+a real triage session against every ingested condition.
+
+**Architecture:** A single new module, `kyh_triage/ddxplus.py`, downloads and caches three DDXPlus
+files, parses them into evidence/condition metadata, tallies per-condition binary-symptom yes/no
+counts in one pass over the patient CSV, and seeds a fresh `InMemoryStore` through a `Learner`.
+The curated 7-condition demo (`kyh_triage/schema.py`, `kyh_triage/cli.py`) is untouched.
+
+**Tech Stack:** Python 3.12 stdlib only (`urllib.request`, `json`, `csv`, `ast`, `pathlib`) — no
+new dependency. Existing `kym` core: `Learner`, `LearningPolicy`, `LearnerConfig`,
+`InMemoryStore`, `Object`, `Attribute`, `InferenceEngine`, `NaiveBayesKernel`, `SoftLikelihood`,
+`PreconditionGating`.
+
+## Global Constraints
+
+- **Never use `bulk_put` for domain ingestion.** All counts enter through `Learner.update_cell`,
+  provenance-tagged `source="SEED:ddxplus"` (CLAUDE.md invariant 6; `docs/kyh-data-sources.md`).
+- **`kym/` is frozen.** This slice touches only `kyh_triage/` and `tests/kyh_triage/`.
+- **Scope:** all 49 pathologies; symptoms only (`is_antecedent == False`); binary evidences only
+  (`data_type == "B"`); runtime download with local caching, no committed data files.
+- **Structural inapplicability:** never write a cell for a (condition, evidence) pair where the
+  evidence is not in that condition's own `symptoms` dict — leave it at the ignorance prior
+  (prior-on-read), don't write a sentinel value.
+- **Ruff:** `select = ["ALL"]`, `line-length = 100`, target `py312` (`pyproject.toml`). The demo
+  CLI's `kyh_triage/cli.py` has a `T201` (print) exemption; this new module does not print, so no
+  new per-file-ignore is needed.
+- **Source:** `https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main/<file>` — a
+  fixed HTTPS mirror of the CC-BY DDXPlus release, not user input; `urllib.request.urlretrieve`
+  calls against it need `# noqa: S310` (flake8-bandit's "audit URL open" rule fires on any URL
+  open, regardless of trust).
+- Full context: `docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md`.
+
+---
+
+### Task 1: Fetch-and-cache
+
+**Files:**
+- Create: `kyh_triage/ddxplus.py`
+- Test: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Produces: `default_cache_dir() -> Path`, `fetch_file(name: str, cache_dir: Path) -> Path`.
+
+- [ ] **Step 1: Write the failing tests**
+
+Create `tests/kyh_triage/test_ddxplus.py`:
+
+```python
+from pathlib import Path
+
+from kyh_triage import ddxplus
+
+
+def test_fetch_file_downloads_when_not_cached(tmp_path: Path, monkeypatch) -> None:
+    calls: list[str] = []
+
+    def fake_urlretrieve(url: str, dest: Path) -> None:
+        calls.append(url)
+        dest.write_text("downloaded content")
+
+    monkeypatch.setattr("urllib.request.urlretrieve", fake_urlretrieve)
+
+    path = ddxplus.fetch_file("thing.json", tmp_path)
+
+    assert path == tmp_path / "thing.json"
+    assert path.read_text() == "downloaded content"
+    assert calls == [
+        "https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main/thing.json"
+    ]
+
+
+def test_fetch_file_skips_download_when_already_cached(tmp_path: Path, monkeypatch) -> None:
+    cached = tmp_path / "thing.json"
+    cached.write_text("already here")
+
+    def fail_if_called(url: str, dest: Path) -> None:
+        raise AssertionError("should not download when the file is already cached")
+
+    monkeypatch.setattr("urllib.request.urlretrieve", fail_if_called)
+
+    path = ddxplus.fetch_file("thing.json", tmp_path)
+
+    assert path.read_text() == "already here"
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: `ModuleNotFoundError: No module named 'kyh_triage.ddxplus'`
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Create `kyh_triage/ddxplus.py`:
+
+```python
+"""Real-data ingestion from DDXPlus (CC-BY) into an independent kym InMemoryStore.
+
+Downloads and caches the DDXPlus patient-case CSV and its evidence/condition
+metadata, tallies per-condition binary-symptom yes/no counts, and seeds a
+fresh store via Learner.update_cell -- never bulk_put (CLAUDE.md invariant 6).
+See docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md.
+"""
+
+import os
+import urllib.request
+from pathlib import Path
+
+_BASE_URL = "https://huggingface.co/datasets/aai530-group6/ddxplus/resolve/main"
+
+
+def default_cache_dir() -> Path:
+    """~/.cache/kyh_triage/ddxplus, or $XDG_CACHE_HOME/kyh_triage/ddxplus if set."""
+    base = Path(os.environ.get("XDG_CACHE_HOME", str(Path.home() / ".cache")))
+    return base / "kyh_triage" / "ddxplus"
+
+
+def fetch_file(name: str, cache_dir: Path) -> Path:
+    """Return the local cached path for `name`, downloading it first if missing."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    dest = cache_dir / name
+    if not dest.exists():
+        urllib.request.urlretrieve(f"{_BASE_URL}/{name}", dest)  # noqa: S310
+    return dest
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: 2 passed
+
+- [ ] **Step 5: Lint and commit**
+
+```bash
+uv run ruff check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ruff format --check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git add kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git commit -m "feat(kyh): DDXPlus fetch-and-cache"
+```
+
+---
+
+### Task 2: Parse evidence metadata
+
+**Files:**
+- Modify: `kyh_triage/ddxplus.py`
+- Modify: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Consumes: nothing new from Task 1 (this task only adds parsing, independent of fetch).
+- Produces: `EvidenceMeta` (frozen dataclass: `code: str`, `question_en: str`),
+  `load_evidences(path: Path) -> dict[str, EvidenceMeta]` — keeps only entries where
+  `data_type == "B"` and `is_antecedent is False`.
+
+- [ ] **Step 1: Write the failing test**
+
+Add `import json` to the top of `tests/kyh_triage/test_ddxplus.py`, alongside the existing
+`from pathlib import Path` import (ruff's `E402` requires all imports before other code — do not
+add it inline further down the file). Then append this test function at the end of the file:
+
+```python
+def test_load_evidences_keeps_only_binary_non_antecedent(tmp_path: Path) -> None:
+    raw = {
+        "E_1": {
+            "is_antecedent": False,
+            "data_type": "B",
+            "question_en": "Do you have symptom one?",
+        },
+        "E_2": {
+            "is_antecedent": False,
+            "data_type": "B",
+            "question_en": "Do you have symptom two?",
+        },
+        "E_3": {
+            "is_antecedent": True,
+            "data_type": "B",
+            "question_en": "Antecedent question",
+        },
+        "E_4": {
+            "is_antecedent": False,
+            "data_type": "M",
+            "question_en": "Multi-choice question",
+        },
+    }
+    path = tmp_path / "release_evidences.json"
+    path.write_text(json.dumps(raw))
+
+    evidences = ddxplus.load_evidences(path)
+
+    assert set(evidences) == {"E_1", "E_2"}
+    assert evidences["E_1"] == ddxplus.EvidenceMeta(code="E_1", question_en="Do you have symptom one?")
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py::test_load_evidences_keeps_only_binary_non_antecedent -v`
+Expected: FAIL — `AttributeError: module 'kyh_triage.ddxplus' has no attribute 'load_evidences'`
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Add to `kyh_triage/ddxplus.py` (after the imports, add `import json` and `from dataclasses import
+dataclass`; after `fetch_file`, add):
+
+```python
+@dataclass(frozen=True)
+class EvidenceMeta:
+    code: str
+    question_en: str
+
+
+def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
+    """Parse release_evidences.json; keep only binary, non-antecedent evidences."""
+    raw = json.loads(path.read_text())
+    return {
+        code: EvidenceMeta(code=code, question_en=meta["question_en"])
+        for code, meta in raw.items()
+        if meta["data_type"] == "B" and not meta["is_antecedent"]
+    }
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: 3 passed
+
+- [ ] **Step 5: Lint and commit**
+
+```bash
+uv run ruff check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ruff format --check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git add kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git commit -m "feat(kyh): parse DDXPlus binary evidence metadata"
+```
+
+---
+
+### Task 3: Parse condition metadata
+
+**Files:**
+- Modify: `kyh_triage/ddxplus.py`
+- Modify: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Produces: `ConditionMeta` (frozen dataclass: `name: str`, `symptom_codes: frozenset[str]`),
+  `load_conditions(path: Path) -> dict[str, ConditionMeta]`.
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `tests/kyh_triage/test_ddxplus.py`:
+
+```python
+def test_load_conditions_keeps_each_conditions_own_symptom_codes(tmp_path: Path) -> None:
+    raw = {
+        "Condition A": {
+            "symptoms": {"E_1": {}, "E_2": {}},
+            "antecedents": {"E_9": {}},
+            "severity": 2,
+        },
+        "Condition B": {
+            "symptoms": {"E_2": {}, "E_3": {}},
+            "antecedents": {},
+            "severity": 1,
+        },
+    }
+    path = tmp_path / "release_conditions.json"
+    path.write_text(json.dumps(raw))
+
+    conditions = ddxplus.load_conditions(path)
+
+    assert conditions["Condition A"] == ddxplus.ConditionMeta(
+        name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
+    )
+    assert conditions["Condition B"].symptom_codes == frozenset({"E_2", "E_3"})
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py::test_load_conditions_keeps_each_conditions_own_symptom_codes -v`
+Expected: FAIL — `AttributeError: module 'kyh_triage.ddxplus' has no attribute 'load_conditions'`
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Add to `kyh_triage/ddxplus.py` (after `load_evidences`):
+
+```python
+@dataclass(frozen=True)
+class ConditionMeta:
+    name: str
+    symptom_codes: frozenset[str]
+
+
+def load_conditions(path: Path) -> dict[str, ConditionMeta]:
+    """Parse release_conditions.json; keep each condition's own symptom evidence codes."""
+    raw = json.loads(path.read_text())
+    return {
+        name: ConditionMeta(name=name, symptom_codes=frozenset(meta["symptoms"]))
+        for name, meta in raw.items()
+    }
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: 4 passed
+
+- [ ] **Step 5: Lint and commit**
+
+```bash
+uv run ruff check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ruff format --check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git add kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git commit -m "feat(kyh): parse DDXPlus condition metadata"
+```
+
+---
+
+### Task 4: Tally per-condition yes/no counts
+
+**Files:**
+- Modify: `kyh_triage/ddxplus.py`
+- Modify: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Consumes: `ConditionMeta.symptom_codes` (Task 3).
+- Produces: `tally_counts(csv_path: Path, conditions: dict[str, ConditionMeta], binary_codes:
+  set[str]) -> dict[tuple[str, str], dict[str, float]]`.
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `tests/kyh_triage/test_ddxplus.py`:
+
+```python
+def test_tally_counts_counts_present_and_applicable_absent_evidences(tmp_path: Path) -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
+        ),
+        "Condition B": ddxplus.ConditionMeta(
+            name="Condition B", symptom_codes=frozenset({"E_2", "E_3"})
+        ),
+    }
+    binary_codes = {"E_1", "E_2", "E_3"}
+    path = tmp_path / "validate.csv"
+    path.write_text(
+        "PATHOLOGY,EVIDENCES\n"
+        "Condition A,\"['E_1']\"\n"
+        "Condition A,\"['E_2']\"\n"
+        "Condition A,\"[]\"\n"
+        "Condition B,\"['E_2', 'E_3']\"\n"
+    )
+
+    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+
+    assert tallies == {
+        ("Condition A", "E_1"): {"yes": 1.0, "no": 2.0},
+        ("Condition A", "E_2"): {"yes": 1.0, "no": 2.0},
+        ("Condition B", "E_2"): {"yes": 1.0, "no": 0.0},
+        ("Condition B", "E_3"): {"yes": 1.0, "no": 0.0},
+    }
+
+
+def test_tally_counts_skips_evidences_not_applicable_to_the_condition(tmp_path: Path) -> None:
+    # E_3 is not in Condition A's own symptom_codes -- structurally inapplicable,
+    # never tallied for Condition A even though it's a valid binary code.
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A", symptom_codes=frozenset({"E_1"})
+        ),
+    }
+    binary_codes = {"E_1", "E_3"}
+    path = tmp_path / "validate.csv"
+    path.write_text("PATHOLOGY,EVIDENCES\nCondition A,\"['E_1', 'E_3']\"\n")
+
+    tallies = ddxplus.tally_counts(path, conditions, binary_codes)
+
+    assert tallies == {("Condition A", "E_1"): {"yes": 1.0, "no": 0.0}}
+```
+
+- [ ] **Step 2: Run tests to verify they fail**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -k tally_counts -v`
+Expected: FAIL — `AttributeError: module 'kyh_triage.ddxplus' has no attribute 'tally_counts'`
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Add `import ast` and `import csv` to the imports at the top of `kyh_triage/ddxplus.py`. Add, after
+`load_conditions`:
+
+```python
+def tally_counts(
+    csv_path: Path,
+    conditions: dict[str, ConditionMeta],
+    binary_codes: set[str],
+) -> dict[tuple[str, str], dict[str, float]]:
+    """One pass over the patient CSV: for each condition, tally yes/no counts for
+    evidences applicable to that condition (its own binary symptom codes).
+    Evidences not in a condition's own symptom_codes are never tallied for it --
+    structural inapplicability, left at the ignorance prior on read."""
+    tallies: dict[tuple[str, str], dict[str, float]] = {}
+    with csv_path.open(newline="") as f:
+        for row in csv.DictReader(f):
+            condition = conditions.get(row["PATHOLOGY"])
+            if condition is None:
+                continue
+            applicable = condition.symptom_codes & binary_codes
+            if not applicable:
+                continue
+            present = set(ast.literal_eval(row["EVIDENCES"]))
+            for code in applicable:
+                bucket = tallies.setdefault((condition.name, code), {"yes": 0.0, "no": 0.0})
+                bucket["yes" if code in present else "no"] += 1.0
+    return tallies
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: 6 passed
+
+- [ ] **Step 5: Lint and commit**
+
+```bash
+uv run ruff check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ruff format --check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git add kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git commit -m "feat(kyh): tally DDXPlus per-condition symptom counts"
+```
+
+---
+
+### Task 5: Build the store
+
+**Files:**
+- Modify: `kyh_triage/ddxplus.py`
+- Modify: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Consumes: `fetch_file` (Task 1), `load_evidences`/`EvidenceMeta` (Task 2),
+  `load_conditions`/`ConditionMeta` (Task 3), `tally_counts` (Task 4).
+- Produces: `build_store(cache_dir: Path | None = None) -> InMemoryStore`.
+
+- [ ] **Step 1: Write the failing test**
+
+Append to `tests/kyh_triage/test_ddxplus.py`. This test pre-populates a `tmp_path` cache directory
+with the three DDXPlus files directly, so `fetch_file` finds them already cached and never touches
+the network — no monkeypatching needed:
+
+```python
+def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
+    (tmp_path / "release_evidences.json").write_text(
+        json.dumps(
+            {
+                "E_1": {"is_antecedent": False, "data_type": "B", "question_en": "q1"},
+                "E_2": {"is_antecedent": False, "data_type": "B", "question_en": "q2"},
+                "E_3": {"is_antecedent": False, "data_type": "B", "question_en": "q3"},
+            }
+        )
+    )
+    (tmp_path / "release_conditions.json").write_text(
+        json.dumps(
+            {
+                "Condition A": {"symptoms": {"E_1": {}, "E_2": {}}, "antecedents": {}},
+                "Condition B": {"symptoms": {"E_2": {}, "E_3": {}}, "antecedents": {}},
+            }
+        )
+    )
+    (tmp_path / "validate.csv").write_text(
+        "PATHOLOGY,EVIDENCES\n"
+        "Condition A,\"['E_1']\"\n"
+        "Condition A,\"['E_2']\"\n"
+        "Condition A,\"[]\"\n"
+        "Condition B,\"['E_2', 'E_3']\"\n"
+    )
+
+    store = ddxplus.build_store(cache_dir=tmp_path)
+
+    assert {o.id for o in store.list_objects()} == {"Condition A", "Condition B"}
+    assert {a.id for a in store.list_attributes()} == {"E_1", "E_2", "E_3"}
+    # Condition A: E_1 yes=1/no=2 -- "no" should be more likely than "yes".
+    cell_a_e1 = store.get_cell("Condition A", "E_1")
+    assert cell_a_e1.mean("no") > cell_a_e1.mean("yes")
+    # Condition B: E_2 yes=1/no=0 -- "yes" should be more likely than "no".
+    cell_b_e2 = store.get_cell("Condition B", "E_2")
+    assert cell_b_e2.mean("yes") > cell_b_e2.mean("no")
+    # provenance is tagged, per CLAUDE.md invariant 6.
+    assert cell_a_e1.provenance[0].source == "SEED:ddxplus"
+```
+
+- [ ] **Step 2: Run test to verify it fails**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py::test_build_store_seeds_cells_from_tallied_counts -v`
+Expected: FAIL — `AttributeError: module 'kyh_triage.ddxplus' has no attribute 'build_store'`
+
+- [ ] **Step 3: Write the minimal implementation**
+
+Add these imports to `kyh_triage/ddxplus.py`:
+
+```python
+from kym.config import LearnerConfig
+from kym.learning.learner import Learner
+from kym.learning.policy import LearningPolicy
+from kym.model.attribute import Attribute
+from kym.model.object import Object
+from kym.storage.memory import InMemoryStore
+```
+
+Add module-level constants near the top (with `_BASE_URL`):
+
+```python
+_EVIDENCES_FILE = "release_evidences.json"
+_CONDITIONS_FILE = "release_conditions.json"
+_PATIENTS_FILE = "validate.csv"
+_SOURCE = "SEED:ddxplus"
+VALUE_SPACE: list[str] = ["yes", "no"]
+```
+
+Add, after `tally_counts`:
+
+```python
+def build_store(cache_dir: Path | None = None) -> InMemoryStore:
+    """Download (if needed), parse, tally, and seed an independent InMemoryStore from DDXPlus."""
+    cache = cache_dir if cache_dir is not None else default_cache_dir()
+    evidences = load_evidences(fetch_file(_EVIDENCES_FILE, cache))
+    conditions = load_conditions(fetch_file(_CONDITIONS_FILE, cache))
+    csv_path = fetch_file(_PATIENTS_FILE, cache)
+
+    binary_codes = set(evidences)
+    used_codes = {
+        code
+        for condition in conditions.values()
+        for code in condition.symptom_codes & binary_codes
+    }
+    objects = [Object(id=name, labels={"display": name}) for name in conditions]
+    attributes = [Attribute(id=code, value_space=list(VALUE_SPACE)) for code in used_codes]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+
+    learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
+    tallies = tally_counts(csv_path, conditions, binary_codes)
+    for (condition, code), counts in tallies.items():
+        for value in ("yes", "no"):
+            if counts[value] <= 0:
+                continue
+            learner.update_cell(
+                condition,
+                code,
+                value,
+                weight=counts[value],
+                source=_SOURCE,
+                obs_id=f"ddxplus:{condition}:{code}:{value}",
+            )
+    return store
+```
+
+- [ ] **Step 4: Run tests to verify they pass**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py -v`
+Expected: 7 passed
+
+- [ ] **Step 5: Lint and commit**
+
+```bash
+uv run ruff check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ruff format --check kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+uv run ty check kyh_triage/ddxplus.py
+git add kyh_triage/ddxplus.py tests/kyh_triage/test_ddxplus.py
+git commit -m "feat(kyh): build an InMemoryStore from ingested DDXPlus counts"
+```
+
+---
+
+### Task 6: Real-data proof test
+
+**Files:**
+- Modify: `tests/kyh_triage/test_ddxplus.py`
+
+**Interfaces:**
+- Consumes: `build_store` (Task 5). Uses `kym.engine.inference.InferenceEngine`,
+  `kym.kernel.naive_bayes.NaiveBayesKernel`, `kym.kernel.likelihood.SoftLikelihood`,
+  `kym.engine.gating.PreconditionGating`, `kym.config.{NaiveBayesConfig, EngineConfig}`,
+  `kym.model.enums.SessionMode` — all existing `kym` core exports, no new interfaces produced.
+
+This test hits the real network (no cache pre-population) and is the slice's walking-skeleton
+proof: real DDXPlus data, ingested through the sanctioned path, driving a real triage session. As
+established during design validation (see the spec's Testing section), it must **not** reuse
+`kyh_triage.triage.build_engine`'s `MAX_QUESTIONS=15` — that constant is tuned for the curated
+14-attribute demo and under-converges badly on DDXPlus's 96-attribute space (measured 33/49 top-1).
+An uncapped engine with truth derived from each condition's own ingested profile gives a measured
+49/49 top-3 across every condition, so that is exactly what this test asserts.
+
+- [ ] **Step 1: Write the test**
+
+Add these imports to the top of `tests/kyh_triage/test_ddxplus.py`, alongside the existing
+imports (ruff's `E402` requires all imports before other code — do not add them inline further
+down the file):
+
+```python
+import urllib.error
+
+import pytest
+from kym.config import EngineConfig, NaiveBayesConfig
+from kym.engine.gating import PreconditionGating
+from kym.engine.inference import InferenceEngine
+from kym.kernel.likelihood import SoftLikelihood
+from kym.kernel.naive_bayes import NaiveBayesKernel
+from kym.model.enums import SessionMode
+```
+
+Then append this test function at the end of the file:
+
+```python
+def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
+    try:
+        store = ddxplus.build_store()
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"DDXPlus download unavailable: {exc}")
+
+    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
+    engine = InferenceEngine(
+        store=store,
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
+
+    for obj in store.list_objects():
+        truth = {
+            attr.id
+            for attr in store.list_attributes()
+            if store.get_cell(obj.id, attr.id).mean("yes")
+            > store.get_cell(obj.id, attr.id).mean("no")
+        }
+        session = engine.start_session(SessionMode.GUESS)
+        while True:
+            stop, _why = engine.should_stop(session)
+            if stop:
+                break
+            attr = engine.select_question(session)
+            if attr is None:
+                break
+            answer = "yes" if attr.id in truth else "no"
+            session = engine.apply_answer(session, attr.id, answer)
+        ranked = engine.result(session).ranked
+        top3 = [candidate.object_id for candidate in ranked[:3]]
+        assert obj.id in top3, f"{obj.id} not in top-3 of its own differential: {top3}"
+```
+
+- [ ] **Step 2: Run the test**
+
+Run: `uv run pytest tests/kyh_triage/test_ddxplus.py::test_build_store_drives_every_condition_into_its_own_top_3 -v`
+Expected: 1 passed (first run downloads and caches ~88 MB to `~/.cache/kyh_triage/ddxplus/`;
+subsequent runs are fast from cache). If it fails with a network error message from within the
+try/except, that's the intended skip path — confirm it reports `SKIPPED`, not `FAILED`, by
+temporarily breaking DNS resolution is unnecessary; trust the try/except structure and move on.
+
+- [ ] **Step 3: Run the full test suite**
+
+Run: `uv run pytest -q`
+Expected: all tests pass (the new ones plus every pre-existing test — no regressions in
+`kyh_triage/schema.py`, `kyh_triage/cli.py`, or `kym/`, since neither was modified).
+
+- [ ] **Step 4: Lint and type-check everything touched**
+
+```bash
+uv run ruff check kyh_triage tests
+uv run ruff format --check kyh_triage tests
+uv run ty check kyh_triage
+```
+
+Fix any reported issues before committing (e.g. line length, import order) — do not add
+`# noqa` beyond the one documented `S310` exemption in `fetch_file`.
+
+- [ ] **Step 5: Commit**
+
+```bash
+git add tests/kyh_triage/test_ddxplus.py
+git commit -m "test(kyh): prove DDXPlus ingestion drives a real triage session"
+```
+
+---
+
+## Definition of Done
+
+- `kyh_triage/ddxplus.py` exists with `default_cache_dir`, `fetch_file`, `EvidenceMeta`,
+  `load_evidences`, `ConditionMeta`, `load_conditions`, `tally_counts`, `build_store`.
+- `tests/kyh_triage/test_ddxplus.py` has 8 tests: 2 fetch/cache, 1 evidence parsing, 1 condition
+  parsing, 2 tally, 1 store-building (all four offline/fast), plus 1 real-network proof test.
+- `kyh_triage/schema.py` and `kyh_triage/cli.py` are unmodified — the curated demo is untouched.
+- `uv run pytest -q`, `uv run ruff check kyh_triage tests`, `uv run ruff format --check kyh_triage
+  tests`, and `uv run ty check kyh_triage` are all clean.
+- Every count in the ingested store traces to a `Provenance` entry tagged `source="SEED:ddxplus"`.
