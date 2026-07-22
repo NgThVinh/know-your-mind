@@ -50,10 +50,7 @@ class InMemoryStore(KnowledgeStore):
         self._cells[(object_id, attribute_id)] = cell
 
     def cells_for_attribute(self, attribute_id: str) -> Iterable[tuple[str, Cell]]:
-        return [
-            (object_id, self.get_cell(object_id, attribute_id))
-            for object_id in self._objects
-        ]
+        return [(object_id, self.get_cell(object_id, attribute_id)) for object_id in self._objects]
 
     def get_priors(self) -> dict[str, Prior]:
         return dict(self._priors)

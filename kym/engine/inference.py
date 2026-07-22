@@ -52,8 +52,7 @@ class InferenceEngine:
         return [
             attr
             for attr in self._store.list_attributes()
-            if attr.id not in session.asked
-            and self._gating.is_eligible(attr, session.answers)
+            if attr.id not in session.asked and self._gating.is_eligible(attr, session.answers)
         ]
 
     def select_question(self, session: Session) -> Attribute | None:
