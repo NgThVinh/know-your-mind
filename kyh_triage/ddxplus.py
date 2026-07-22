@@ -44,3 +44,18 @@ def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
         for code, meta in raw.items()
         if meta["data_type"] == "B" and not meta["is_antecedent"]
     }
+
+
+@dataclass(frozen=True)
+class ConditionMeta:
+    name: str
+    symptom_codes: frozenset[str]
+
+
+def load_conditions(path: Path) -> dict[str, ConditionMeta]:
+    """Parse release_conditions.json; keep each condition's own symptom evidence codes."""
+    raw = json.loads(path.read_text())
+    return {
+        name: ConditionMeta(name=name, symptom_codes=frozenset(meta["symptoms"]))
+        for name, meta in raw.items()
+    }

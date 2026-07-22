@@ -78,3 +78,27 @@ def test_load_evidences_keeps_only_binary_non_antecedent(tmp_path: Path) -> None
     assert evidences["E_1"] == ddxplus.EvidenceMeta(
         code="E_1", question_en="Do you have symptom one?"
     )
+
+
+def test_load_conditions_keeps_each_conditions_own_symptom_codes(tmp_path: Path) -> None:
+    raw = {
+        "Condition A": {
+            "symptoms": {"E_1": {}, "E_2": {}},
+            "antecedents": {"E_9": {}},
+            "severity": 2,
+        },
+        "Condition B": {
+            "symptoms": {"E_2": {}, "E_3": {}},
+            "antecedents": {},
+            "severity": 1,
+        },
+    }
+    path = tmp_path / "release_conditions.json"
+    path.write_text(json.dumps(raw))
+
+    conditions = ddxplus.load_conditions(path)
+
+    assert conditions["Condition A"] == ddxplus.ConditionMeta(
+        name="Condition A", symptom_codes=frozenset({"E_1", "E_2"})
+    )
+    assert conditions["Condition B"].symptom_codes == frozenset({"E_2", "E_3"})
