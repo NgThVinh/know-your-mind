@@ -14,3 +14,6 @@ build/
 
 # Local git worktrees for isolated agent work.
 .worktrees/
+
+# Superpowers SDD scratch (briefs, reports, review packages, ledger).
+.superpowers/
