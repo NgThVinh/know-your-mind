@@ -2,7 +2,7 @@
 
 Downloads and caches the DDXPlus patient-case CSV and its evidence/condition
 metadata, tallies per-condition binary-symptom yes/no counts, and seeds a
-fresh store via Learner.update_cell -- never bulk_put (CLAUDE.md invariant 6).
+fresh store via Learner.seed -- never bulk_put (CLAUDE.md invariant 6).
 See docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md.
 """
 
