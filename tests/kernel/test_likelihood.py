@@ -21,9 +21,9 @@ _BINARY_TABLE = {
 }
 
 
-@pytest.mark.parametrize(("stored_value", "answer", "expected"), [
-    (sv, a, e) for (sv, a), e in _BINARY_TABLE.items()
-])
+@pytest.mark.parametrize(
+    ("stored_value", "answer", "expected"), [(sv, a, e) for (sv, a), e in _BINARY_TABLE.items()]
+)
 def test_soft_likelihood_binary_truth_table(
     stored_value: str, answer: str, expected: float
 ) -> None:

@@ -44,16 +44,12 @@ def test_state_real_mass_is_observed() -> None:
 
 
 def test_state_na_dominance_checked_first() -> None:
-    cell = Cell(
-        {"not_applicable": 5.0, "a": 1.0}, value_space=["a", "b", "not_applicable"]
-    )
+    cell = Cell({"not_applicable": 5.0, "a": 1.0}, value_space=["a", "b", "not_applicable"])
     assert cell.state() is CellState.NOT_APPLICABLE
 
 
 def test_state_na_minority_is_observed() -> None:
-    cell = Cell(
-        {"a": 5.0, "not_applicable": 1.0}, value_space=["a", "b", "not_applicable"]
-    )
+    cell = Cell({"a": 5.0, "not_applicable": 1.0}, value_space=["a", "b", "not_applicable"])
     assert cell.state() is CellState.OBSERVED
 
 
