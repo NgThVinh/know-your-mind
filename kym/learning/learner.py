@@ -4,6 +4,7 @@ from kym.learning.policy import LearningPolicy
 from kym.model.enums import OutcomeStatus
 from kym.model.provenance import Provenance
 from kym.storage.base import KnowledgeStore
+from kym.storage.seed import SeedSource
 from kym.types import SessionOutcome
 
 
@@ -49,6 +50,17 @@ class Learner:
         cell.counts = counts
         cell.provenance = provenance
         self._store.put_cell(object_id, attribute_id, cell)
+
+    def seed(self, source: SeedSource, default_weight: float = 1.0) -> None:
+        for r in source.iter_records():
+            self.update_cell(
+                r.object_id,
+                r.attribute_id,
+                r.value,
+                weight=r.weight if r.weight is not None else default_weight,
+                source=source.source_tag,
+                obs_id=r.obs_id,
+            )
 
     def record_session(self, session: Session, outcome: SessionOutcome) -> None:
         if outcome.status is OutcomeStatus.ABANDONED:

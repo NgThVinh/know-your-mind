@@ -1,3 +1,5 @@
+from collections.abc import Iterable
+
 import pytest
 
 from kym.config import LearnerConfig
@@ -9,6 +11,7 @@ from kym.model.attribute import Attribute
 from kym.model.enums import OutcomeStatus, SessionMode
 from kym.model.object import Object
 from kym.storage.memory import InMemoryStore
+from kym.storage.seed import SeedRecord, SeedSource
 from kym.types import SessionOutcome
 
 
@@ -184,3 +187,63 @@ def test_retract_source_skips_cells_with_no_matching_provenance() -> None:
     learner.retract_source("SEED:nonexistent")
     cell = store.get_cell("o1", "a1")
     assert cell.counts == {"yes": 1.0}
+
+
+class _FakeSeedSource(SeedSource):
+    def __init__(self, records: list[SeedRecord], tag: str = "SEED:fake") -> None:
+        self._records = records
+        self._tag = tag
+
+    @property
+    def source_tag(self) -> str:
+        return self._tag
+
+    def iter_records(self) -> Iterable[SeedRecord]:
+        return list(self._records)
+
+
+def test_seed_applies_records_through_update_cell() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [
+            SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1"),
+            SeedRecord(object_id="o2", attribute_id="a1", value="no", obs_id="s:2"),
+        ]
+    )
+
+    learner.seed(source, default_weight=2.0)
+
+    cell1 = store.get_cell("o1", "a1")
+    assert cell1.counts == {"yes": 5.0}
+    assert cell1.provenance[0].source == "SEED:fake"
+    assert cell1.provenance[0].obs_id == "s:1"
+    cell2 = store.get_cell("o2", "a1")
+    assert cell2.counts == {"no": 2.0}  # weight=None falls back to default_weight
+    assert cell2.provenance[0].source == "SEED:fake"
+
+
+def test_seed_dedups_on_rerun_like_update_cell() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1")]
+    )
+
+    learner.seed(source)
+    learner.seed(source)  # re-ingest is a no-op, per architecture.md section 10
+
+    assert store.get_cell("o1", "a1").counts == {"yes": 5.0}
+
+
+def test_seed_then_retract_source_reverses_it() -> None:
+    store = _store()
+    learner = _learner(store)
+    source = _FakeSeedSource(
+        [SeedRecord(object_id="o1", attribute_id="a1", value="yes", weight=5.0, obs_id="s:1")]
+    )
+    learner.seed(source)
+
+    learner.retract_source(source.source_tag)
+
+    assert store.get_cell("o1", "a1").counts == {"yes": 0.0}
