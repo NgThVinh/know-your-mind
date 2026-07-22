@@ -18,14 +18,28 @@ _CLEAR = "\033[2J\033[H"
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
 TOP_K = 3
 
+# Red-flag questions stay strictly yes/no (RedFlagScreen compares == danger_value).
+_RED_FLAG_SCALE: list[tuple[str, str]] = [("yes", "yes"), ("no", "no")]
+# Triage symptom questions offer a graded scale; the middle three map onto
+# SoftLikelihood's reserved hedge tokens (kym/kernel/likelihood.py) -- these
+# must never appear in an Attribute.value_space (architecture.md section 11),
+# only as answer tokens.
+_TRIAGE_SCALE: list[tuple[str, str]] = [
+    ("yes", "yes"),
+    ("probably yes", "probably_yes"),
+    ("not sure", "unknown"),
+    ("probably no", "probably_no"),
+    ("no", "no"),
+]
+
 
 def _header() -> str:
     return f"KNOW-YOUR-HEALTH TRIAGE (demo)\n{framing.DISCLAIMER}\n{'-' * 72}"
 
 
-def _ask(question: Question) -> str | None:
-    """Prompt for one answer; return the chosen value, or None to quit."""
-    options = "  ".join(f"[{i}] {v}" for i, v in enumerate(question.value_space, 1))
+def _ask(question: Question, choices: list[tuple[str, str]]) -> str | None:
+    """Prompt using an explicit (label, token) choice list; return the chosen token, or None."""
+    options = "  ".join(f"[{i}] {label}" for i, (label, _token) in enumerate(choices, 1))
     while True:
         print(f"\n {question.prompt}")
         print(f"   {options}   [q] quit")
@@ -35,8 +49,8 @@ def _ask(question: Question) -> str | None:
             return None
         if raw == "q":
             return None
-        if raw.isdigit() and 1 <= int(raw) <= len(question.value_space):
-            return question.value_space[int(raw) - 1]
+        if raw.isdigit() and 1 <= int(raw) <= len(choices):
+            return choices[int(raw) - 1][1]
         print(" (invalid choice)")
 
 
@@ -48,13 +62,19 @@ def _confirm(label: str) -> bool:
         return False  # ponytail: EOF = can't confirm, treat as unconfirmed (consistent with _ask)
 
 
-def _answer(question: Question, *, danger_value: str, label: str | None) -> str | None:
+def _answer(
+    question: Question,
+    choices: list[tuple[str, str]],
+    *,
+    danger_value: str,
+    label: str | None,
+) -> str | None:
     """CLI answer with fat-finger confirmation on a red flag's danger answer."""
-    choice = _ask(question)
+    choice = _ask(question, choices)
     if choice is None:
         return None
     if label is not None and choice == danger_value and not _confirm(label):
-        return _answer(question, danger_value=danger_value, label=label)
+        return _answer(question, choices, danger_value=danger_value, label=label)
     return choice
 
 
@@ -86,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.full:
         for flag in RED_FLAGS:
             q = Question(id=flag.id, prompt=flag.prompt, value_space=list(flag.value_space))
-            answer = _answer(q, danger_value=flag.danger_value, label=flag.label)
+            answer = _answer(q, _RED_FLAG_SCALE, danger_value=flag.danger_value, label=flag.label)
             if answer is None:
                 print("\n (ended)")
                 return 0
@@ -114,7 +134,7 @@ def main(argv: list[str] | None = None) -> int:
             prompt=schema.SYMPTOM_PROMPTS.get(attr.id, attr.id),
             value_space=list(attr.value_space),
         )
-        answer = _answer(q, danger_value="", label=None)  # no red-flag confirm during triage
+        answer = _answer(q, _TRIAGE_SCALE, danger_value="", label=None)  # no red-flag confirm
         if answer is None:
             print("\n (ended)")
             return 0

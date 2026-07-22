@@ -7,6 +7,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def test_cli_defaults_to_triage_only_skipping_red_flag_prescreen() -> None:
     # Default (no --full): straight to triage, no red-flag questions asked.
+    # "2" = "probably yes" on the triage graded scale; the loop still
+    # terminates via confidence or the MAX_QUESTIONS cap either way.
     answers = "2\n" * 30
     result = subprocess.run(
         [sys.executable, "-m", "kyh_triage.cli"],
@@ -23,9 +25,11 @@ def test_cli_defaults_to_triage_only_skipping_red_flag_prescreen() -> None:
 
 
 def test_cli_full_runs_prescreen_then_triage_to_completion() -> None:
-    # --full: answer "2" (= "no") to every question: clears all red flags, then
-    # triages until the engine stops. Enough lines to cover the 7 red flags +
-    # up to MAX_QUESTIONS triage questions.
+    # --full: answer "2" to every question. Red flags are a 2-option scale, so
+    # "2" = "no" there, clearing all red flags. Triage questions are a 5-option
+    # graded scale, so "2" = "probably yes" there; the loop still terminates via
+    # confidence or the MAX_QUESTIONS cap regardless of which answer is chosen.
+    # Enough lines to cover the 7 red flags + up to MAX_QUESTIONS triage questions.
     answers = "2\n" * 30
     result = subprocess.run(
         [sys.executable, "-m", "kyh_triage.cli", "--full"],
