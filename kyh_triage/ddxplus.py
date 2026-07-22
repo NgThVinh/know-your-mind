@@ -93,9 +93,10 @@ def tally_counts(
     binary_codes: set[str],
 ) -> dict[tuple[str, str], dict[str, float]]:
     """One pass over the patient CSV: for each condition, tally yes/no counts for
-    evidences applicable to that condition (its own binary symptom codes).
-    Evidences not in a condition's own symptom_codes are never tallied for it --
-    structural inapplicability, left at the ignorance prior on read."""
+    evidences applicable to that condition (its own applicable_codes -- symptoms
+    and antecedents). Evidences not in a condition's own applicable_codes are
+    never tallied for it -- structural inapplicability, left at the ignorance
+    prior on read."""
     tallies: dict[tuple[str, str], dict[str, float]] = {}
     with csv_path.open(newline="") as f:
         for row in csv.DictReader(f):
