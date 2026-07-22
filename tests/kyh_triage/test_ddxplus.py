@@ -1,9 +1,16 @@
 import json
+import urllib.error
 from pathlib import Path
 
 import pytest
 
 from kyh_triage import ddxplus
+from kym.config import EngineConfig, NaiveBayesConfig
+from kym.engine.gating import PreconditionGating
+from kym.engine.inference import InferenceEngine
+from kym.kernel.likelihood import SoftLikelihood
+from kym.kernel.naive_bayes import NaiveBayesKernel
+from kym.model.enums import SessionMode
 
 
 def test_fetch_file_downloads_when_not_cached(
@@ -186,3 +193,39 @@ def test_build_store_seeds_cells_from_tallied_counts(tmp_path: Path) -> None:
     assert cell_b_e2.mean("yes") > cell_b_e2.mean("no")
     # provenance is tagged, per CLAUDE.md invariant 6.
     assert cell_a_e1.provenance[0].source == "SEED:ddxplus"
+
+
+def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
+    try:
+        store = ddxplus.build_store()
+    except (urllib.error.URLError, OSError) as exc:
+        pytest.skip(f"DDXPlus download unavailable: {exc}")
+
+    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
+    engine = InferenceEngine(
+        store=store,
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
+
+    for obj in store.list_objects():
+        truth = {
+            attr.id
+            for attr in store.list_attributes()
+            if store.get_cell(obj.id, attr.id).mean("yes")
+            > store.get_cell(obj.id, attr.id).mean("no")
+        }
+        session = engine.start_session(SessionMode.GUESS)
+        while True:
+            stop, _why = engine.should_stop(session)
+            if stop:
+                break
+            attr = engine.select_question(session)
+            if attr is None:
+                break
+            answer = "yes" if attr.id in truth else "no"
+            session = engine.apply_answer(session, attr.id, answer)
+        ranked = engine.result(session).ranked
+        top3 = [candidate.object_id for candidate in ranked[:3]]
+        assert obj.id in top3, f"{obj.id} not in top-3 of its own differential: {top3}"
