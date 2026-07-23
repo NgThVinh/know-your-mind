@@ -298,6 +298,20 @@ observed symptoms, each iteration is ~1000 operations — trivially fast.
 
 ### 4.3 Method 2 — Quickscore (exact on small networks)
 
+> **Correction (verified during Part B planning, not yet reflected in the rest of this
+> section):** the complexity direction below is backwards. Negative evidence (absent symptoms)
+> is **exactly separable per-disease in closed form with zero enumeration** — verified
+> numerically: brute-force-exact marginals for negative-only evidence match a direct closed-form
+> per-disease log-odds update to full floating-point precision, because
+> `P(fⱼ=off | x) = (1−lⱼ)·∏(1−qᵢⱼ)^{xᵢ}` has no "1 minus product" wrapper and is therefore
+> log-linear in the disease indicators — no coupling across diseases, no subsets to enumerate.
+> The real combinatorial coupling is in **positive** findings (the `1 − ∏(1−q)` structure below
+> does *not* factor per-disease), matching the classical QMR-DT Quickscore algorithm (Heckerman
+> 1989), which is exponential in `|E⁺|`, not `|E⁻|`. Exact inference (Quickscore or the free
+> negative-evidence closed form) is **deferred past Part B v1** — v1 ships variational only, per
+> this section's own v1 recommendation in §4.2. Revisit this section's exact procedure (steps 1-2
+> below) if/when exact inference becomes its own follow-up slice.
+
 Quickscore exploits the noisy-OR structure to compute **exact** `P(dᵢ | E⁺, E⁻)` without full
 junction-tree inference. It works by:
 

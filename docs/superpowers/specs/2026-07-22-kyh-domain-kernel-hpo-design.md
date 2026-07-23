@@ -127,8 +127,17 @@ the implementation-plan table in its §11):
   v1; both computed privately at `init_belief` time and held in a kernel-private `NoisyORParams` —
   never written back to the store (invariant 3).
 - **Inference** (§4): mean-field variational (Jaakkola–Jordan) as the v1 method — fast,
-  approximate, iterates marginals `μᵢ` to convergence; Quickscore as an exact fallback for small
-  evidence sets. Both are kernel-private math, zero engine involvement.
+  approximate, iterates marginals `μᵢ` to convergence. Verified numerically during planning
+  (toy 2-disease network) against a from-scratch reference implementation: converges, and
+  reproduces explaining-away (confirming a flu-specific symptom measurably *lowers* a competing
+  disease's marginal). Kernel-private math, zero engine involvement.
+- **Quickscore is deferred past v1** (see the correction note at `docs/noisy-or-kernel-spec.md`
+  §4.3): the doc's stated complexity direction (exponential in *absent* findings) was checked
+  against brute-force-exact inference and found backwards — negative evidence is exactly
+  separable per-disease in closed form with **zero** enumeration; the real combinatorial coupling
+  is in *positive* findings, matching the classical QMR-DT algorithm. v1 ships variational only,
+  which is the doc's own §4.2 v1 recommendation regardless of the Quickscore question. Exact
+  inference (corrected) is its own follow-up slice.
 - **Information gain** (§5): sum of marginal entropies as the uncertainty measure; expected
   reduction via hypothetical updates per candidate symptom.
 - **Seam mapping** (§6): `init_belief` / `update` / `information_gain` / `result`
@@ -146,18 +155,20 @@ the implementation-plan table in its §11):
   binarization, inhibitory edges, temporal symptoms.
 
 ### Testing
-Per the doc's §11 implementation-plan table and §12 "key tests": parameterization bounds,
-variational convergence on a toy network with known ground truth, the **explaining-away acid
+Per the doc's §11 implementation-plan table and §12 "key tests" (steps 0-5, 7-8; step 6
+Quickscore deferred per above): parameterization bounds, variational convergence on a toy network
+with known ground truth (numbers verified during planning), the **explaining-away acid
 test** (two diseases sharing a symptom; confirming one measurably lowers the other's marginal —
-if this fails, the inference is wrong), information-gain non-negativity, Quickscore/variational
-parity on small cases, a full-seam engine session, and the **no-migration swap test**: same store,
-same seed answers, `NaiveBayesKernel` vs `NoisyORKernel` — both produce sane ranked output, the
-store is provably unchanged (invariant 3). CLI: `--noisy-or` flag for manual comparison against
+if this fails, the inference is wrong), information-gain non-negativity, a full-seam engine
+session, and the **no-migration swap test**: same store, same seed answers, `NaiveBayesKernel` vs
+`NoisyORKernel` — both produce sane ranked output, the store is provably unchanged (invariant 3).
+CLI: `--noisy-or` flag for manual comparison against
 `--ddxplus`.
 
 ### Non-goals (per the doc's §13 and this spec's build order)
-EM parameter refinement, multi-valued (non-binary) symptoms beyond kernel-boundary binarization,
-inhibitory edges, temporal symptoms. Deferred, not abandoned.
+Exact inference (Quickscore, corrected complexity direction TBD), EM parameter refinement,
+multi-valued (non-binary) symptoms beyond kernel-boundary binarization, inhibitory edges,
+temporal symptoms. Deferred, not abandoned.
 
 ---
 
