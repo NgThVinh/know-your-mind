@@ -7,6 +7,8 @@ request. They do **not** form a single pipeline and are intentionally decoupled:
   gating). Depends on the DDXPlus ingestion already shipped.
 - **Part B — Heavy kernel** (`kym_kernels/noisy_or/`) is store-agnostic: a second
   `InferenceKernel` swapped in over the *same* stored counts, proving the seam. Touches no data.
+  Full design in `docs/noisy-or-kernel-spec.md` (a genuine multi-disease QMR-DT model with
+  explaining-away — see Part B below for how it maps onto the seam).
 - **Part C — HPO** is a new, independent data source that builds its **own** store (HPO's
   OMIM/ORPHA disease vocabulary does not overlap DDXPlus's 49 pathologies, so it cannot enrich the
   DDXPlus store — unifying object vocabularies via ICD-10 is a later slice).
@@ -97,69 +99,65 @@ for a male, `PreconditionGating.is_eligible` returns `False` for the 4 F-only at
 
 ---
 
-## Part B — Heavy kernel: leaky noisy-OR (`kym_kernels/noisy_or/`)
+## Part B — Heavy kernel: noisy-OR / QMR-DT (`kym_kernels/noisy_or/`)
 
 ### Goal
 Prove the kernel seam accepts a **second, heavier kernel with zero data migration** — the Phase-2
-architectural centerpiece (roadmap entry gate). A `NoisyOrKernel` implements `InferenceKernel`,
-reads the **same** stored Dirichlet counts as `NaiveBayesKernel` (invariant 3: counts, not
-params), and drives the same engine over the same store — swapped in by construction alone.
+architectural centerpiece (roadmap entry gate).
 
-### Package
-New sibling package `kym_kernels/noisy_or/` (never in `kym/` — heavy/optional kernels live outside
-the core, CLAUDE.md). Contains the kernel, its concrete `BeliefState`, its config
-(`NoisyOrConfig`, **local to the package** — not added to `kym/config.py`), and any math helpers.
-All kernel math stays in the package; the engine contains none.
+### Authoritative design
+The full design lives in **`docs/noisy-or-kernel-spec.md`** (committed alongside this spec) — a
+complete multi-disease QMR-DT model, not a single-hypothesis simplification. It supersedes an
+earlier draft of this section that assumed the engine's belief is a single normalized distribution
+over candidates; that assumption is unnecessarily narrow. `KernelResult.is_normalized` (already
+part of the frozen `kym/kernel/base.py` seam) exists precisely to let a kernel report **independent
+per-object marginals** instead of a normalized distribution, so the full model fits the existing
+seam with no core change required.
 
-### Model — single-hypothesis leaky noisy-OR
-The engine tracks belief over a **single** hidden object (which pathology), so this is not the full
-multi-disease QMR-DT joint. Instead it is the single-cause leaky-noisy-OR *likelihood*: for a
-candidate disease `d` and a binary finding `f`, interpret the stored `cell.mean("yes")` for
-`(d, f)` as the noisy-OR **link/activation** probability `q_{d,f}`, and apply a global **leak**
-`ℓ` (config) for background causes:
+**Summary of the authoritative design** (see the linked doc for full derivations, formulas, and
+the implementation-plan table in its §11):
 
-```
-P(f = yes | d) = 1 - (1 - ℓ) · (1 - q_{d,f})
-P(f = no  | d) = 1 - P(f = yes | d)
-```
-
-Belief update is Bayesian over the candidate set (same shape as NB: `posterior ∝ prior ·
-P(answer | d)`), but the per-finding probability comes from the noisy-OR expression above instead
-of the raw `cell.mean`. Soft-answer tokens (`yes` / `probably_yes` / `unknown` / `probably_no` /
-`no`) are handled by the same `SoftLikelihood` weighting the app already uses — the kernel combines
-the token weight with its noisy-OR `P(f|d)`. `unknown` contributes no evidence, exactly as today.
-
-- **`information_gain`** — expected reduction in belief entropy (differential entropy over the
-  candidate distribution), same information-theoretic criterion the NB kernel uses, computed from
-  the noisy-OR `P(f|d)` values. Roadmap's "differential-entropy information gain."
-- **`is_conclusive` / `advise_pruning` / `result` / `summarize`** — same semantics/shapes as the NB
-  kernel (top-probability threshold, prune-floor relative to top, ranked candidates), over the
-  kernel's own `NoisyOrBelief`.
-- **Floor ε** preserved: `q_{d,f}` and the leak keep `P(f|d)` strictly inside `(0, 1)` so no answer
-  drives any candidate to exactly 0 (invariant 4). Leak `ℓ > 0` guarantees the upper side; a small
-  prior floor guarantees the lower.
-
-### Config
-`NoisyOrConfig(leak: float, confidence_threshold: float, prune_floor: float, prior_floor: float)`
-in the package. Defaults chosen so the kernel converges on the DDXPlus store (tuned during
-implementation, like the NB kernel's constants were).
+- **Model**: diseases are independent binary switches (`P(dᵢ=on) = πᵢ`), each symptom is produced
+  by noisy-OR combination of its active parent diseases plus a background leak `lⱼ`
+  (`docs/noisy-or-kernel-spec.md` §1–2). This is the real QMR-DT structure, enabling genuine
+  **co-morbidity** and **explaining-away** — confirming one cause of a shared symptom measurably
+  lowers a competing cause's marginal, with no special-cased rule (§2.4).
+- **Parameterization from stored counts** (§3): `qᵢⱼ = cell.mean("yes")` (direct estimator, exact
+  under DDXPlus's one-pathology-per-case structure); leak `lⱼ` via a heuristic constant/config for
+  v1; both computed privately at `init_belief` time and held in a kernel-private `NoisyORParams` —
+  never written back to the store (invariant 3).
+- **Inference** (§4): mean-field variational (Jaakkola–Jordan) as the v1 method — fast,
+  approximate, iterates marginals `μᵢ` to convergence; Quickscore as an exact fallback for small
+  evidence sets. Both are kernel-private math, zero engine involvement.
+- **Information gain** (§5): sum of marginal entropies as the uncertainty measure; expected
+  reduction via hypothetical updates per candidate symptom.
+- **Seam mapping** (§6): `init_belief` / `update` / `information_gain` / `result`
+  (`is_normalized=False`, ranked by `μᵢ`) / `is_conclusive` (stable + narrow differential, not a
+  single top-probability threshold) / `advise_pruning` (conservative — a low-`μ` disease can still
+  rise via explaining-away, so pruning must not destroy that recovery path) / `summarize`.
+- **Belief/params/config shapes**: `NoisyORBelief(BeliefState)`, `NoisyORParams`, `NoisyORConfig`
+  (§7, §8, §10) — all package-private, matching this spec's "counts, not params" and "opaque
+  belief" invariants.
+- **Folder structure** (§9): `kym_kernels/noisy_or/{kernel,belief,params,inference,
+  information_gain,config}.py` + tests. Imports only from `kym.kernel.base`, `kym.model`,
+  `kym.storage` — never `kym.engine`/`kym.learning`/`kym.debug`, and never from an app.
+- **Deferred to v2** (§3.4, §13): EM parameter refinement (debiases `q` when multi-disease training
+  cases exist — not needed for DDXPlus's one-pathology-per-case data), multi-valued symptoms beyond
+  binarization, inhibitory edges, temporal symptoms.
 
 ### Testing
-- **Unit** (tiny hand-built store, no network): `P(f|d)` matches the noisy-OR formula for known
-  `q`/`ℓ`; `unknown` answer leaves belief unchanged; a `yes` on a high-link finding raises the
-  matching candidate; floor holds (no candidate hits 0 after any single answer).
-- **Seam-parity integration** (the architectural payoff, real DDXPlus download, `pytest.skip` on
-  network error): build **one** DDXPlus store, construct **two** engines over it — one with
-  `NaiveBayesKernel`, one with `NoisyOrKernel` — assert **zero `kym/` changes were needed** (the
-  test's mere existence + import graph proves it) and that both kernels drive every condition into
-  its own top-3. Numbers need not match; orchestration and store must be identical (invariant 3).
-- CLI: `--noisy-or` flag runs the DDXPlus store through the noisy-OR engine for manual comparison
-  against `--ddxplus`.
+Per the doc's §11 implementation-plan table and §12 "key tests": parameterization bounds,
+variational convergence on a toy network with known ground truth, the **explaining-away acid
+test** (two diseases sharing a symptom; confirming one measurably lowers the other's marginal —
+if this fails, the inference is wrong), information-gain non-negativity, Quickscore/variational
+parity on small cases, a full-seam engine session, and the **no-migration swap test**: same store,
+same seed answers, `NaiveBayesKernel` vs `NoisyORKernel` — both produce sane ranked output, the
+store is provably unchanged (invariant 3). CLI: `--noisy-or` flag for manual comparison against
+`--ddxplus`.
 
-### Non-goals
-Full multi-disease QMR-DT joint inference, approximate marginalization over co-occurring diseases,
-learned (fitted) leak/link parameters beyond reading `cell.mean`. The single-hypothesis leaky
-noisy-OR is the thin slice that proves the seam.
+### Non-goals (per the doc's §13 and this spec's build order)
+EM parameter refinement, multi-valued (non-binary) symptoms beyond kernel-boundary binarization,
+inhibitory edges, temporal symptoms. Deferred, not abandoned.
 
 ---
 
