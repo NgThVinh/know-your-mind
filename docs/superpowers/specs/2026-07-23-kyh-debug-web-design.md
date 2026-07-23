@@ -59,19 +59,27 @@ existing `tests/kyh_triage/` fixtures).
 ### `kyh_debug/gating_explain.py`
 
 ```python
-def explain_gating(attribute: Attribute, answers: Mapping[str, str]) -> list[str]:
-    """Human-readable reasons an attribute's precondition clauses are unmet.
+@dataclass(frozen=True)
+class UnmetClause:
+    attribute_id: str
+    expected: list[str]        # sorted allowed_values
+    actual: str | None         # None if not yet answered
+
+def explain_gating(attribute: Attribute, answers: Mapping[str, str]) -> list[UnmetClause]:
+    """Structured reasons an attribute's precondition clauses are unmet.
     Empty list means eligible (no precondition, or all clauses satisfied).
     Reads only public Attribute/Predicate/answers data -- never touches
     BeliefState, never imports kym.debug."""
 ```
 
 For each `(attribute_id, allowed_values)` clause in
-`attribute.precondition.clauses` that fails, produce one string:
-- Not yet answered: `f"{attribute_id} not yet answered (needs one of {sorted(allowed_values)})"`
-- Answered but not allowed: `f"{attribute_id}={answers[attribute_id]!r}, needs one of {sorted(allowed_values)}"`
-
-If `attribute.precondition is None`, return `[]`.
+`attribute.precondition.clauses` that fails, produce one
+`UnmetClause(attribute_id, expected=sorted(allowed_values), actual=answers.get(attribute_id))`
+(`actual=None` means not yet answered — the frontend renders that case as
+"not yet answered" instead of a wrong-value diff, and can colorize
+expected/actual independently instead of parsing a sentence). If
+`attribute.precondition is None`, return `[]`. The server serializes each
+`UnmetClause` via `dataclasses.asdict`.
 
 ### `kyh_debug/sessions.py`
 
@@ -89,6 +97,13 @@ Internally: `dict[str, _SessionRecord]` where
 One `threading.Lock` guards all dict/list mutation *(ponytail: single global
 lock — this is a local single-developer debug tool, not a concurrent
 service; upgrade to per-session locks only if that stops being true)*.
+`history` stores only `Session` objects (belief + answers + asked + live —
+the same lightweight frozen dataclass the engine already threads through
+every `apply_answer` call); the richer dicts (`ranked`, `eligible_ranking`,
+`ineligible`, cell drill-downs) are computed on demand from whichever
+`Session` is current, never cached in history. A debug session would need
+tens of thousands of answers before this becomes a real memory concern,
+which is far past what a manual click-through session produces.
 
 - `create`: generates a `uuid4` hex id, calls `context.build_context(mode)`,
   `engine.start_session(SessionMode.GUESS)`, seeds `history = [session]`.
@@ -119,10 +134,14 @@ service; upgrade to per-session locks only if that stops being true)*.
     {"attribute_id": "…", "prompt": "…", "information_gain": 0.041, "chosen": true}
   ],
   "ineligible": [
-    {"attribute_id": "…", "prompt": "…", "reasons": ["SEX='M', needs one of ['F']"]}
+    {"attribute_id": "…", "prompt": "…",
+     "reasons": [{"attribute_id": "SEX", "expected": ["F"], "actual": "M"}]}
   ]
 }
 ```
+
+`reasons` is the list of `UnmetClause` (see `gating_explain.py`) serialized
+as plain dicts.
 
 `chosen` marks the entry matching `engine.select_question(session)` (or all
 `false` if `next_question` is null). `ranked` caps at 10 entries — visualizing
@@ -135,7 +154,7 @@ Manual route dispatch in a `BaseHTTPRequestHandler` subclass (no framework —
 5 routes doesn't need one):
 
 ```
-POST /api/sessions              body {"mode": "full"|"ddxplus"|"noisy_or"}
+POST /api/sessions              body {"mode": "demo"|"ddxplus"|"noisy_or"}
 GET  /api/sessions/{id}
 POST /api/sessions/{id}/answer  body {"attribute_id": "…", "answer": "…"}
 POST /api/sessions/{id}/undo
@@ -171,8 +190,16 @@ Single page, vanilla JS, `fetch`-based. No build step. Layout:
 
 Every user action (start / answer / undo / click-candidate) does one
 `fetch`, replaces the in-memory JS state object with the response, and
-re-renders the whole page from it — no client-side state beyond "what was
-the last server response," keeping the frontend logic trivial.
+re-renders the whole page from it — no diffing, keeping the frontend logic
+trivial. Two small pieces of UI-only state are *not* thrown away across a
+re-render (they don't come from the server and a naive full rebuild would
+silently reset them, which is the real UX cost of this approach): the right
+panel's scroll offset, and each collapsible section's open/closed flag.
+Both are captured into plain JS variables just before rebuilding the DOM and
+reapplied just after — a two-line save/restore around the render call, not
+a DOM-diffing engine. If more transient UI state accumulates later
+(unlikely for a debug tool this small), promote to a proper virtual-DOM
+approach then; not needed for this slice's surface.
 
 ## Data flow
 
