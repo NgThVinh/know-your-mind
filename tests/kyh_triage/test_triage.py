@@ -1,7 +1,8 @@
-from kyh_triage import schema
+from kyh_triage import schema, triage
 from kyh_triage.redflags import RED_FLAGS, RedFlagScreen
 from kyh_triage.session_types import AnswerFn, Question
 from kyh_triage.triage import MAX_QUESTIONS, TriageSession, build_engine
+from kym.kernel.naive_bayes import NaiveBayesKernel
 
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
 
@@ -54,3 +55,11 @@ def test_gated_question_never_asked_when_cough_is_no() -> None:
     asked: list[str] = []
     _make_session().run(_patient("migraine", asked))  # migraine: cough == N
     assert schema.GATED_ATTR not in asked
+
+
+def test_build_kernel_returns_a_naive_bayes_kernel_over_the_given_store() -> None:
+    store = schema.build_triage_store()
+
+    kernel = triage.build_kernel(store)
+
+    assert isinstance(kernel, NaiveBayesKernel)

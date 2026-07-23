@@ -9,21 +9,14 @@ caches the dataset; see docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-
 import argparse
 import sys
 
-from kyh_triage import ddxplus, framing, schema
+from kyh_triage import context, ddxplus, framing
 from kyh_triage.redflags import RED_FLAGS
 from kyh_triage.session_types import Question
-from kyh_triage.triage import build_engine
-from kym.config import EngineConfig, NaiveBayesConfig
-from kym.engine.gating import PreconditionGating
 from kym.engine.inference import InferenceEngine
 from kym.engine.session import Session
 from kym.kernel.base import Candidate
-from kym.kernel.likelihood import SoftLikelihood
-from kym.kernel.naive_bayes import NaiveBayesKernel
 from kym.model.enums import SessionMode
-from kym.storage.memory import InMemoryStore
-from kym_kernels.noisy_or.config import NoisyORConfig
-from kym_kernels.noisy_or.kernel import NoisyORKernel
+from kym.storage.base import KnowledgeStore
 
 _CLEAR = "\033[2J\033[H"
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
@@ -149,7 +142,7 @@ def _apply_sex(engine: InferenceEngine, session: Session) -> Session | None:
 def _run_ddxplus_prelude(
     engine: InferenceEngine,
     session: Session,
-    store: InMemoryStore,
+    store: KnowledgeStore,
     prompts: dict[str, str],
 ) -> Session | None:
     """SEX question, then the common-symptom checklist -- both upfront, before
@@ -163,7 +156,7 @@ def _run_ddxplus_prelude(
 def _run_common_symptom_checklist(
     engine: InferenceEngine,
     session: Session,
-    store: InMemoryStore,
+    store: KnowledgeStore,
     prompts: dict[str, str],
 ) -> Session | None:
     """Let the patient volunteer common symptoms upfront instead of only ever
@@ -190,32 +183,6 @@ def _run_common_symptom_checklist(
     for attr_id in chosen:
         session = engine.apply_answer(session, attr_id, "yes")
     return session
-
-
-def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:
-    """Uncapped engine for the DDXPlus store -- the curated demo's MAX_QUESTIONS=15
-    tuning was measured to under-converge on this store's larger attribute space
-    (docs/superpowers/specs/2026-07-22-kyh-ddxplus-ingestion-design.md)."""
-    kernel = NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())
-    return InferenceEngine(
-        store=store,
-        kernel=kernel,
-        gating=PreconditionGating(),
-        config=EngineConfig(max_questions=None),
-    )
-
-
-def _noisy_or_engine(store: InMemoryStore) -> InferenceEngine:
-    """Same DDXPlus store as --ddxplus, driven by the multi-disease noisy-OR
-    kernel instead of NaiveBayesKernel -- proves the seam accepts a second,
-    heavier kernel with zero data migration (docs/noisy-or-kernel-spec.md)."""
-    kernel = NoisyORKernel(store=store, config=NoisyORConfig())
-    return InferenceEngine(
-        store=store,
-        kernel=kernel,
-        gating=PreconditionGating(),
-        config=EngineConfig(max_questions=None),
-    )
 
 
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -279,21 +246,11 @@ def _run_triage_loop(
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.ddxplus or args.noisy_or:
+    mode: context.Mode = "noisy_or" if args.noisy_or else "ddxplus" if args.ddxplus else "demo"
+    if mode != "demo":
         print(_CLEAR + _header())
         print("\n Building store from real DDXPlus data (cached after first run)...")
-        store = ddxplus.build_store()
-        engine = _noisy_or_engine(store) if args.noisy_or else _ddxplus_engine(store)
-        names = {o.id: o.id for o in store.list_objects()}
-        evidences = ddxplus.load_evidences(
-            ddxplus.fetch_file("release_evidences.json", ddxplus.default_cache_dir())
-        )
-        prompts = {code: meta.question_en for code, meta in evidences.items()}
-    else:
-        store = schema.build_triage_store()
-        engine = build_engine(store)
-        names = schema.display_names()
-        prompts = schema.SYMPTOM_PROMPTS
+    ctx = context.build_context(mode)
 
     # 1. Emergency pre-screen (with fat-finger confirmation) -- opt-in via --full.
     print(_CLEAR + _header())
@@ -303,13 +260,15 @@ def main(argv: list[str] | None = None) -> int:
             return rc
 
     # 2. Belief-driven questioning with a live top-k.
-    session = engine.start_session(SessionMode.GUESS)
-    if args.ddxplus or args.noisy_or:
-        session = _run_ddxplus_prelude(engine, session, store, prompts)
+    session = ctx.engine.start_session(SessionMode.GUESS)
+    if mode != "demo":
+        session = _run_ddxplus_prelude(ctx.engine, session, ctx.store, ctx.prompts)
         if session is None:
             print("\n (ended)")
             return 0
-    return _run_triage_loop(engine, session, names, prompts, use_margin_stop=args.ddxplus)
+    return _run_triage_loop(
+        ctx.engine, session, ctx.names, ctx.prompts, use_margin_stop=args.ddxplus
+    )
 
 
 if __name__ == "__main__":

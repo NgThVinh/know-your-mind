@@ -22,16 +22,23 @@ CONFIDENCE_THRESHOLD = 0.8
 MAX_QUESTIONS = 15
 
 
-def build_engine(store: InMemoryStore) -> InferenceEngine:
-    """Wire the default kernel + engine with the validated triage tuning."""
-    kernel = NaiveBayesKernel(
+def build_kernel(store: InMemoryStore) -> NaiveBayesKernel:
+    """The validated triage tuning's kernel, exposed separately from
+    build_engine so callers needing direct kernel access (kyh_debug's
+    Debugger requires store+kernel+engine separately) don't have to reach
+    inside InferenceEngine, which keeps its kernel private by design."""
+    return NaiveBayesKernel(
         store=store,
         likelihood=SoftLikelihood(),
         config=NaiveBayesConfig(confidence_threshold=CONFIDENCE_THRESHOLD),
     )
+
+
+def build_engine(store: InMemoryStore) -> InferenceEngine:
+    """Wire the default kernel + engine with the validated triage tuning."""
     return InferenceEngine(
         store=store,
-        kernel=kernel,
+        kernel=build_kernel(store),
         gating=PreconditionGating(),
         config=EngineConfig(max_questions=MAX_QUESTIONS),
     )
