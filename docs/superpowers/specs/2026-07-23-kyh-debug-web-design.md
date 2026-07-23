@@ -34,6 +34,9 @@ identical construction. Extract it into a new `kyh_triage/context.py`:
 @dataclass(frozen=True)
 class SessionContext:
     store: KnowledgeStore
+    kernel: InferenceKernel  # exposed alongside engine: InferenceEngine keeps its
+                             # kernel private, and kyh_debug's Debugger needs
+                             # store+kernel+engine as three separate arguments
     engine: InferenceEngine
     names: dict[str, str]
     prompts: dict[str, str]
