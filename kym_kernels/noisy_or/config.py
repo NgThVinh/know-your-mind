@@ -1,0 +1,29 @@
+from dataclasses import dataclass, field
+
+
+@dataclass(frozen=True)
+class NoisyORConfig:
+    """Tuning knobs for NoisyORKernel. Package-private -- never added to kym/config.py
+    (invariant 2: kernels are self-contained, the core never knows kernel-specific config)."""
+
+    # Variational inference
+    variational_max_iter: int = 500
+    variational_tol: float = 1e-6
+
+    # Leak: P(finding present | no modeled disease active). Must be > 0 (invariant 4 --
+    # a zero leak would make a symptom's absence-without-cause impossible, i.e. a hard
+    # elimination of every state that doesn't include a modeled cause).
+    default_leak: float = 0.05
+    leak_overrides: dict[str, float] = field(default_factory=dict)
+
+    # Priors
+    prior_floor: float = 1e-6
+
+    # is_conclusive: differential is "stable and narrow", not NB's top>threshold.
+    stability_delta: float = 0.01
+    significance_threshold: float = 0.05
+    narrow_k: int = 5
+
+    # advise_pruning: conservative floor -- a low-mu disease can rise via
+    # explaining-away, so pruning must not destroy that recovery path.
+    prune_hard_floor: float = 1e-6
