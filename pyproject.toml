@@ -8,6 +8,7 @@ dependencies = []
 [project.scripts]
 kym = "kym.cli:main"
 kyh = "kyh_triage.cli:main"
+kyh-debug = "kyh_debug.server:main"
 
 [dependency-groups]
 dev = [{ include-group = "lint" }, { include-group = "test" }]
@@ -41,6 +42,8 @@ ignore = ["D", "COM812", "ISC001", "TC", "A003"]
 "tests/behavior/test_*_smoke.py" = ["S603"]
 # The kyh_triage CLI is a demo entry point: printing to the terminal is its purpose.
 "kyh_triage/cli.py" = ["T201"]
+# The kyh_debug server prints its startup URL; same rationale as kyh_triage/cli.py.
+"kyh_debug/server.py" = ["T201"]
 
 [tool.ty.terminal]
 error-on-warning = true
