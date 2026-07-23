@@ -111,11 +111,15 @@ def _run_prescreen() -> int | None:
 
 def _apply_sex(engine: InferenceEngine, session: Session) -> Session | None:
     """Ask SEX once upfront for the DDXPlus path; return updated session or None on quit."""
-    sex_q = Question(id="SEX", prompt="What is your biological sex?", value_space=["M", "F"])
+    sex_q = Question(
+        id=ddxplus.SEX_ATTR,
+        prompt="What is your biological sex?",
+        value_space=list(ddxplus.SEX_VALUES),
+    )
     sex_ans = _ask(sex_q, [("male", "M"), ("female", "F")])
     if sex_ans is None:
         return None
-    return engine.apply_answer(session, "SEX", sex_ans)
+    return engine.apply_answer(session, ddxplus.SEX_ATTR, sex_ans)
 
 
 def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:

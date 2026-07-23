@@ -75,7 +75,12 @@ def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
 class Tallies:
     """Everything one CSV pass produces: per-(object, attribute) value counts
     (evidences use yes/no; the SEX attribute uses M/F), plus the derived map of
-    sex-gated evidence code -> required sex."""
+    sex-gated evidence code -> required sex.
+
+    # ponytail: frozen prevents re-assigning `cells`/`sex_gates`, not mutating
+    # their dict contents -- fine today (build_store uses the result once,
+    # sequentially); revisit if Tallies ever needs to be shared or cached.
+    """
 
     cells: dict[tuple[str, str], dict[str, float]]
     sex_gates: dict[str, str]
@@ -123,6 +128,9 @@ def tally_counts(
                 continue
             sex = row["SEX"]
             sex_bucket = cells.setdefault((condition.name, SEX_ATTR), {"M": 0.0, "F": 0.0})
+            # ponytail: a SEX value outside M/F is silently dropped from the SEX tally
+            # (the dataset only carries M/F today); add an assert here if the CSV
+            # schema ever admits a third value.
             if sex in sex_bucket:
                 sex_bucket[sex] += 1.0
             applicable = condition.applicable_codes & binary_codes
