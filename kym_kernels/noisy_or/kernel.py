@@ -15,8 +15,8 @@ _NEGATIVE_TOKENS = frozenset({"no", "probably_no"})
 class NoisyORKernel(InferenceKernel):
     """Multi-disease noisy-OR / QMR-DT kernel. Diseases are independent binary
     switches; belief is per-disease marginals, not a normalized distribution
-    over mutually-exclusive candidates (KernelResult.is_normalized=False, see
-    Task 5). See docs/noisy-or-kernel-spec.md."""
+    over mutually-exclusive candidates (KernelResult.is_normalized=False).
+    See docs/noisy-or-kernel-spec.md."""
 
     def __init__(self, store: KnowledgeStore, config: NoisyORConfig) -> None:
         self._store = store
@@ -103,6 +103,8 @@ class NoisyORKernel(InferenceKernel):
         return {d for d, m in belief.marginals.items() if m >= self._config.prune_hard_floor}
 
     def summarize(self, belief: BeliefState) -> dict[str, Any]:
+        """Debug-only. "top" is `tuple[str, float] | None` -- None only for an
+        empty candidate set, which never happens in a real session."""
         assert isinstance(belief, NoisyORBelief)  # noqa: S101
         ranked = sorted(belief.marginals.items(), key=lambda kv: kv[1], reverse=True)
         return {

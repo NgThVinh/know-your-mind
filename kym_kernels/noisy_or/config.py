@@ -20,6 +20,9 @@ class NoisyORConfig:
     prior_floor: float = 1e-6
 
     # is_conclusive: differential is "stable and narrow", not NB's top>threshold.
+    # stability_delta must stay >> variational_tol -- update() always runs inference
+    # to convergence (last_delta < variational_tol), so stability_delta only guards
+    # against genuine non-convergence, never against marginals "still moving".
     stability_delta: float = 0.01
     significance_threshold: float = 0.05
     narrow_k: int = 5

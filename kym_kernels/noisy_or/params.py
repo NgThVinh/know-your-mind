@@ -3,14 +3,19 @@ from dataclasses import dataclass
 from kym.storage.base import KnowledgeStore
 from kym_kernels.noisy_or.config import NoisyORConfig
 
-_BINARY_VALUE_SPACE = ["yes", "no"]
+_BINARY_VALUE_SPACE = ("yes", "no")
 
 
 @dataclass(frozen=True)
 class NoisyORParams:
     """Kernel-private parameterization derived from the store's raw counts
     (invariant 3: never written back to storage). See
-    docs/noisy-or-kernel-spec.md sec 3."""
+    docs/noisy-or-kernel-spec.md sec 3.
+
+    frozen=True blocks re-assigning q/leak/prior/parents, not mutating their
+    dict contents -- fine today, these are built once by parameterize() and
+    never touched again; revisit if a caller ever needs to hold one across
+    concurrent writers."""
 
     q: dict[tuple[str, str], float]  # (disease_id, attribute_id) -> causal strength
     leak: dict[str, float]  # attribute_id -> background rate, only for attributes with an edge
@@ -39,7 +44,7 @@ def parameterize(
     parents: dict[str, set[str]] = {}
     for disease_id in candidates:
         for attribute in store.list_attributes():
-            if attribute.value_space != _BINARY_VALUE_SPACE:
+            if tuple(attribute.value_space) != _BINARY_VALUE_SPACE:
                 continue
             cell = store.get_cell(disease_id, attribute.id)
             if cell.confidence() <= 0:
