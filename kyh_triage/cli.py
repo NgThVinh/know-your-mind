@@ -124,6 +124,52 @@ def _apply_sex(engine: InferenceEngine, session: Session) -> Session | None:
     return engine.apply_answer(session, ddxplus.SEX_ATTR, sex_ans)
 
 
+def _run_ddxplus_prelude(
+    engine: InferenceEngine,
+    session: Session,
+    store: InMemoryStore,
+    prompts: dict[str, str],
+) -> Session | None:
+    """SEX question, then the common-symptom checklist -- both upfront, before
+    the belief-driven loop, for the --ddxplus/--noisy-or paths only."""
+    after_sex = _apply_sex(engine, session)
+    if after_sex is None:
+        return None
+    return _run_common_symptom_checklist(engine, after_sex, store, prompts)
+
+
+def _run_common_symptom_checklist(
+    engine: InferenceEngine,
+    session: Session,
+    store: InMemoryStore,
+    prompts: dict[str, str],
+) -> Session | None:
+    """Let the patient volunteer common symptoms upfront instead of only ever
+    being asked one at a time -- the missing "user offers, engine incorporates"
+    direction alongside the existing "engine asks, user answers" loop (the
+    explicit/implicit symptom split, docs/kyh-data-sources.md)."""
+    common = ddxplus.common_symptoms(store)
+    print(
+        "\n Do you have any of these common symptoms? (comma-separated numbers, or blank for none)"
+    )
+    for i, attr_id in enumerate(common, 1):
+        print(f"   [{i}] {prompts.get(attr_id, attr_id)}")
+    try:
+        raw = input(" > ").strip()
+    except EOFError:
+        return None
+    if raw == "q":
+        return None
+    chosen = {
+        common[int(token) - 1]
+        for token in raw.split(",")
+        if token.strip().isdigit() and 1 <= int(token) <= len(common)
+    }
+    for attr_id in chosen:
+        session = engine.apply_answer(session, attr_id, "yes")
+    return session
+
+
 def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:
     """Uncapped engine for the DDXPlus store -- the curated demo's MAX_QUESTIONS=15
     tuning was measured to under-converge on this store's larger attribute space
@@ -200,7 +246,7 @@ def main(argv: list[str] | None = None) -> int:
     # 2. Belief-driven questioning with a live top-k.
     session = engine.start_session(SessionMode.GUESS)
     if args.ddxplus or args.noisy_or:
-        session = _apply_sex(engine, session)
+        session = _run_ddxplus_prelude(engine, session, store, prompts)
         if session is None:
             print("\n (ended)")
             return 0

@@ -22,6 +22,7 @@ from kym.learning.policy import LearningPolicy
 from kym.model.attribute import Attribute
 from kym.model.object import Object
 from kym.model.predicate import Predicate
+from kym.storage.base import KnowledgeStore
 from kym.storage.memory import InMemoryStore
 from kym.storage.seed import SeedRecord, SeedSource
 
@@ -219,3 +220,41 @@ def build_store(cache_dir: Path | None = None) -> InMemoryStore:
     learner = Learner(store=store, policy=LearningPolicy(), config=LearnerConfig())
     learner.seed(_DDXPlusSeedSource(tallies.cells))
     return store
+
+
+def common_symptoms(store: KnowledgeStore, top_n: int = 10) -> list[str]:
+    """The top_n binary yes/no attributes that are a MAJORITY finding
+    (cell.mean("yes") > cell.mean("no")) across the most conditions --
+    breadth across the population of conditions, not prevalence within one
+    narrow subset. A condition-specific antecedent (e.g. "contact with a
+    known Ebola case") can have very high prevalence *within the single rare
+    condition it's observed for* but must not outrank a genuinely common,
+    non-specific symptom (fever, cough, pain) that is a majority finding
+    across many different conditions -- verified against the real DDXPlus
+    data during design (breadth-ranking surfaces pain/dyspnea/cough/smoking/
+    fever/nausea; a prevalence-only ranking surfaced narrow antecedents
+    instead). Ties broken by summed prevalence for determinism. Excludes SEX
+    and any other non-binary attribute. Lets a patient volunteer salient
+    symptoms upfront instead of only ever being asked -- the "explicit vs
+    implicit" symptom split from docs/kyh-data-sources.md."""
+    objects = list(store.list_objects())
+    breadth: dict[str, int] = {}
+    total_prevalence: dict[str, float] = {}
+    for attribute in store.list_attributes():
+        if list(attribute.value_space) != VALUE_SPACE:
+            continue
+        observed = [
+            cell
+            for cell in (store.get_cell(obj.id, attribute.id) for obj in objects)
+            if cell.confidence() > 0
+        ]
+        if not observed:
+            continue
+        breadth[attribute.id] = sum(1 for cell in observed if cell.mean("yes") > cell.mean("no"))
+        total_prevalence[attribute.id] = sum(cell.mean("yes") for cell in observed)
+    ranked = sorted(
+        breadth,
+        key=lambda attribute_id: (breadth[attribute_id], total_prevalence[attribute_id]),
+        reverse=True,
+    )
+    return ranked[:top_n]

@@ -10,7 +10,11 @@ from kym.engine.gating import PreconditionGating
 from kym.engine.inference import InferenceEngine
 from kym.kernel.likelihood import SoftLikelihood
 from kym.kernel.naive_bayes import NaiveBayesKernel
+from kym.model.attribute import Attribute
+from kym.model.cell import Cell
 from kym.model.enums import SessionMode
+from kym.model.object import Object
+from kym.storage.memory import InMemoryStore
 
 
 def test_fetch_file_downloads_when_not_cached(
@@ -316,3 +320,76 @@ def test_build_store_drives_every_condition_into_its_own_top_3() -> None:
         ranked = engine.result(session).ranked
         top3 = [candidate.object_id for candidate in ranked[:3]]
         assert obj.id in top3, f"{obj.id} not in top-3 of its own differential: {top3}"
+
+
+def _prevalence_store() -> InMemoryStore:
+    objects = [Object(id="Condition A"), Object(id="Condition B"), Object(id="Condition C")]
+    attributes = [
+        Attribute(id="common", value_space=["yes", "no"]),
+        Attribute(id="rare", value_space=["yes", "no"]),
+        Attribute(id="only_in_a", value_space=["yes", "no"]),
+        Attribute(id="SEX", value_space=["M", "F"]),
+    ]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+    # "common" is a majority (yes > no) finding in all three conditions -- broad.
+    for obj_id in ("Condition A", "Condition B", "Condition C"):
+        store.put_cell(obj_id, "common", Cell({"yes": 9.0, "no": 1.0}, value_space=["yes", "no"]))
+        store.put_cell(obj_id, "rare", Cell({"yes": 1.0, "no": 9.0}, value_space=["yes", "no"]))
+    # "only_in_a" is only ever observed for Condition A -- structurally
+    # inapplicable to B/C, must not dilute its breadth toward the ignorance prior.
+    store.put_cell(
+        "Condition A", "only_in_a", Cell({"yes": 9.0, "no": 1.0}, value_space=["yes", "no"])
+    )
+    store.put_cell("Condition A", "SEX", Cell({"M": 5.0, "F": 5.0}, value_space=["M", "F"]))
+    return store
+
+
+def test_common_symptoms_ranks_by_average_prevalence() -> None:
+    ranked = ddxplus.common_symptoms(_prevalence_store(), top_n=10)
+
+    assert ranked[0] == "common"
+    assert "rare" in ranked
+    # only_in_a is a majority finding in only one condition (breadth=1); common
+    # is a majority finding in all three (breadth=3) -- breadth wins over
+    # prevalence-within-one-condition.
+    assert ranked.index("only_in_a") < ranked.index("rare")
+
+
+def test_common_symptoms_ranks_breadth_over_narrow_prevalence() -> None:
+    """The bug this metric must avoid: a condition-specific antecedent that's
+    near-universal within the ONE rare condition it applies to (e.g. "contact
+    with a known Ebola case") must not outrank a genuinely common symptom
+    that's merely a majority (not near-100%) across many conditions."""
+    objects = [Object(id=f"Condition {c}") for c in "ABCDE"]
+    attributes = [
+        Attribute(id="broad_moderate", value_space=["yes", "no"]),
+        Attribute(id="narrow_extreme", value_space=["yes", "no"]),
+    ]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+    # Majority (yes > no, 60%) in all 5 conditions -- broad but unremarkable per-condition.
+    for i in range(5):
+        store.put_cell(
+            f"Condition {'ABCDE'[i]}",
+            "broad_moderate",
+            Cell({"yes": 6.0, "no": 4.0}, value_space=["yes", "no"]),
+        )
+    # Near-universal (99%) but only ever observed for one narrow condition.
+    store.put_cell(
+        "Condition A", "narrow_extreme", Cell({"yes": 99.0, "no": 1.0}, value_space=["yes", "no"])
+    )
+
+    ranked = ddxplus.common_symptoms(store, top_n=10)
+
+    assert ranked.index("broad_moderate") < ranked.index("narrow_extreme")
+
+
+def test_common_symptoms_excludes_non_binary_attributes() -> None:
+    ranked = ddxplus.common_symptoms(_prevalence_store(), top_n=10)
+
+    assert "SEX" not in ranked
+
+
+def test_common_symptoms_respects_top_n() -> None:
+    ranked = ddxplus.common_symptoms(_prevalence_store(), top_n=1)
+
+    assert ranked == ["common"]
