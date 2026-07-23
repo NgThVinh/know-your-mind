@@ -84,8 +84,12 @@ class NoisyORKernel(InferenceKernel):
 
     def is_conclusive(self, belief: BeliefState) -> tuple[bool, str]:
         assert isinstance(belief, NoisyORBelief)  # noqa: S101
-        # ponytail: no-evidence guard — last_delta=0.0 at init must not read as stable
-        if not belief.evidence_pos and not belief.evidence_neg:
+        evidence_count = len(belief.evidence_pos) + len(belief.evidence_neg)
+        # min_evidence_count guards both the zero-evidence sentinel (last_delta=0.0
+        # must not read as stable) and, at real scale, "narrow" reading trivially
+        # true after only 1-2 answers against near-uniform priors over many
+        # candidates -- see NoisyORConfig.min_evidence_count.
+        if evidence_count < self._config.min_evidence_count:
             return False, ""
         stable = belief.last_delta < self._config.stability_delta
         narrow_count = sum(

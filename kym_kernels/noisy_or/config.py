@@ -26,6 +26,12 @@ class NoisyORConfig:
     stability_delta: float = 0.01
     significance_threshold: float = 0.05
     narrow_k: int = 5
+    # Verified against the real ~49-disease DDXPlus store: with near-uniform priors
+    # (~1/49 each), a single answer only pushes the CONNECTED diseases down, so
+    # narrow_count reads as trivially "narrow" from the very first question --
+    # is_conclusive would otherwise stop the session after one answer. This floor
+    # requires real accumulated evidence before "narrow" is trusted at all.
+    min_evidence_count: int = 8
 
     # advise_pruning: conservative floor -- a low-mu disease can rise via
     # explaining-away, so pruning must not destroy that recovery path.

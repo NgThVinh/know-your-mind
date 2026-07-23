@@ -138,6 +138,35 @@ def test_is_conclusive_false_when_no_evidence_yet() -> None:
     assert conclusive is False
 
 
+def _many_diseases_store(n: int = 20) -> InMemoryStore:
+    """Regression fixture for a real bug found via manual --noisy-or testing on
+    the real ~49-disease DDXPlus store: near-uniform priors over many candidates
+    made narrow_count trivially small after just ONE answer (the answered
+    symptom's connected diseases drop; the rest sit unchanged, already below
+    significance_threshold), so is_conclusive stopped the session after one
+    question. n diseases, one symptom shared by most of them."""
+    objects = [Object(id=f"d{i}") for i in range(n)]
+    shared_parents = [f"d{i}" for i in range(n - 2)]  # all but the last two share "shared"
+    attributes = [Attribute(id="shared", value_space=["yes", "no"])]
+    store = InMemoryStore(objects=objects, attributes=attributes)
+    for disease_id in shared_parents:
+        store.put_cell(
+            disease_id, "shared", Cell({"yes": 7.0, "no": 1.0}, value_space=["yes", "no"])
+        )
+    return store
+
+
+def test_is_conclusive_does_not_stop_after_a_single_answer_at_scale() -> None:
+    kernel = NoisyORKernel(store=_many_diseases_store(), config=NoisyORConfig())
+    candidates = {f"d{i}" for i in range(20)}
+    belief = kernel.init_belief(candidates, priors=dict.fromkeys(candidates, 1.0))
+
+    belief = kernel.update(belief, "shared", "no")
+    conclusive, _why = kernel.is_conclusive(belief)
+
+    assert conclusive is False
+
+
 def test_advise_pruning_never_drops_a_disease_above_hard_floor() -> None:
     kernel = _kernel(_toy_store())
     belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
