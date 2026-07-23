@@ -1,7 +1,11 @@
 import pytest
 
+from kym.config import EngineConfig
+from kym.engine.gating import PreconditionGating
+from kym.engine.inference import InferenceEngine
 from kym.model.attribute import Attribute
 from kym.model.cell import Cell
+from kym.model.enums import SessionMode
 from kym.model.object import Object
 from kym.storage.memory import InMemoryStore
 from kym_kernels.noisy_or.belief import NoisyORBelief
@@ -110,3 +114,72 @@ def test_update_non_binary_answer_is_a_no_op() -> None:
     assert isinstance(updated, NoisyORBelief)
 
     assert updated.marginals == belief.marginals
+
+
+def test_result_is_not_normalized_and_ranked_by_marginal() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+    belief = kernel.update(belief, "fever", "yes")
+    belief = kernel.update(belief, "runny_nose", "yes")
+
+    result = kernel.result(belief)
+
+    assert result.is_normalized is False
+    assert result.ranked[0].object_id == "flu"  # higher marginal after explaining-away
+    assert result.ranked[0].score > result.ranked[1].score
+
+
+def test_is_conclusive_false_when_no_evidence_yet() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+
+    conclusive, _why = kernel.is_conclusive(belief)
+
+    assert conclusive is False
+
+
+def test_advise_pruning_never_drops_a_disease_above_hard_floor() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+    belief = kernel.update(belief, "fever", "yes")
+    belief = kernel.update(belief, "runny_nose", "yes")
+
+    live = kernel.advise_pruning(belief)
+
+    assert live is not None
+    assert "flu" in live
+    assert "dengue" in live  # low marginal, but still above prune_hard_floor -- never eliminated
+
+
+def test_summarize_exposes_marginals_as_a_plain_dict() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+
+    summary = kernel.summarize(belief)
+
+    assert summary["marginals"]["flu"] == pytest.approx(0.5)
+    assert summary["top"][0] in ("flu", "dengue")
+
+
+def test_full_session_runs_end_to_end_with_the_engine() -> None:
+    kernel = _kernel(_toy_store())
+    engine = InferenceEngine(
+        store=_toy_store(),
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
+
+    session = engine.start_session(SessionMode.GUESS)
+    for _ in range(5):
+        stop, _why = engine.should_stop(session)
+        if stop:
+            break
+        attr = engine.select_question(session)
+        if attr is None:
+            break
+        session = engine.apply_answer(session, attr.id, "yes")
+
+    result = engine.result(session)
+    assert result.is_normalized is False
+    assert len(result.ranked) == 2

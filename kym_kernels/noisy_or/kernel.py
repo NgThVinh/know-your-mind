@@ -1,6 +1,6 @@
 from typing import Any
 
-from kym.kernel.base import BeliefState, InferenceKernel, KernelResult
+from kym.kernel.base import BeliefState, Candidate, InferenceKernel, KernelResult
 from kym.storage.base import KnowledgeStore
 from kym_kernels.noisy_or.belief import NoisyORBelief
 from kym_kernels.noisy_or.config import NoisyORConfig
@@ -74,13 +74,40 @@ class NoisyORKernel(InferenceKernel):
         )
 
     def result(self, belief: BeliefState) -> KernelResult:
-        raise NotImplementedError  # Task 5
+        assert isinstance(belief, NoisyORBelief)  # noqa: S101
+        ranked = sorted(
+            (Candidate(object_id=d, score=m) for d, m in belief.marginals.items()),
+            key=lambda c: c.score,
+            reverse=True,
+        )
+        return KernelResult(ranked=ranked, is_normalized=False, meta={})
 
     def is_conclusive(self, belief: BeliefState) -> tuple[bool, str]:
-        raise NotImplementedError  # Task 5
+        assert isinstance(belief, NoisyORBelief)  # noqa: S101
+        # ponytail: no-evidence guard — last_delta=0.0 at init must not read as stable
+        if not belief.evidence_pos and not belief.evidence_neg:
+            return False, ""
+        stable = belief.last_delta < self._config.stability_delta
+        narrow_count = sum(
+            1 for m in belief.marginals.values() if m > self._config.significance_threshold
+        )
+        if stable and narrow_count <= self._config.narrow_k:
+            return True, "differential_stable"
+        return False, ""
 
     def advise_pruning(self, belief: BeliefState) -> set[str] | None:
-        raise NotImplementedError  # Task 5
+        assert isinstance(belief, NoisyORBelief)  # noqa: S101
+        # Conservative by design: a low-mu disease can rise sharply via
+        # explaining-away, so pruning only drops what's below a hard floor,
+        # never a relative "top-K" cut like NaiveBayesKernel uses.
+        return {d for d, m in belief.marginals.items() if m >= self._config.prune_hard_floor}
 
     def summarize(self, belief: BeliefState) -> dict[str, Any]:
-        raise NotImplementedError  # Task 5
+        assert isinstance(belief, NoisyORBelief)  # noqa: S101
+        ranked = sorted(belief.marginals.items(), key=lambda kv: kv[1], reverse=True)
+        return {
+            "marginals": dict(belief.marginals),
+            "evidence_pos": sorted(belief.evidence_pos),
+            "evidence_neg": sorted(belief.evidence_neg),
+            "top": ranked[0] if ranked else None,
+        }
