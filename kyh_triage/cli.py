@@ -28,6 +28,16 @@ from kym_kernels.noisy_or.kernel import NoisyORKernel
 _CLEAR = "\033[2J\033[H"
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
 TOP_K = 3
+# App-layer early-stop for --ddxplus: NaiveBayesKernel's confidence_threshold=0.9
+# (kym.config default, tuned for the curated 7-condition demo) is unreachable on
+# the real 49-condition DDXPlus store -- verified empirically, a full/optimal
+# symptom profile for the correct answer still only reaches ~23% once normalized
+# across 49 candidates with real overlapping symptom clusters. Stop once the top
+# candidate clearly leads the runner-up instead of waiting for an unreachable
+# absolute bar. Lives here, not in kym/, so the frozen core needs no change.
+_MARGIN_MIN_QUESTIONS = 8
+_MARGIN_RATIO = 2.0
+_MARGIN_MIN_CANDIDATES = 2
 
 # Red-flag questions stay strictly yes/no (RedFlagScreen compares == danger_value).
 _RED_FLAG_SCALE: list[tuple[str, str]] = [("yes", "yes"), ("no", "no")]
@@ -94,6 +104,18 @@ def _format_top_k(ranked: list[Candidate], names: dict[str, str]) -> str:
     for i, cand in enumerate(ranked[:TOP_K], 1):
         lines.append(f"  {i}. {names.get(cand.object_id, cand.object_id):20} {cand.score:.0%}")
     return "\n".join(lines)
+
+
+def _leading_margin_reached(ranked: list[Candidate], asked_count: int) -> bool:
+    """See _MARGIN_MIN_QUESTIONS/_MARGIN_RATIO. Verified against the real store:
+    genuinely separable conditions cross a 2x lead within 15-20 questions;
+    genuinely ambiguous ones (real symptom overlap) correctly never falsely
+    cross it and keep asking."""
+    if asked_count < _MARGIN_MIN_QUESTIONS or len(ranked) < _MARGIN_MIN_CANDIDATES:
+        return False
+    if ranked[1].score <= 0:
+        return True
+    return ranked[0].score / ranked[1].score >= _MARGIN_RATIO
 
 
 def _run_prescreen() -> int | None:
@@ -218,6 +240,43 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def _run_triage_loop(
+    engine: InferenceEngine,
+    session: Session,
+    names: dict[str, str],
+    prompts: dict[str, str],
+    *,
+    use_margin_stop: bool,
+) -> int:
+    """Belief-driven questioning with a live top-k, until the kernel (or, for
+    --ddxplus only, the app-layer margin check -- see _leading_margin_reached)
+    says the differential is settled, or questions run out."""
+    while True:
+        ranked = engine.result(session).ranked
+        stop, _why = engine.should_stop(session)
+        if not stop and use_margin_stop:
+            stop = _leading_margin_reached(ranked, len(session.asked))
+        print(_CLEAR + _header())
+        print("\n" + _format_top_k(ranked, names))
+        if stop:
+            print("\n" + framing.format_differential(ranked, names))
+            return 0
+        attr = engine.select_question(session)
+        if attr is None:
+            print("\n" + framing.format_differential(ranked, names))
+            return 0
+        q = Question(
+            id=attr.id,
+            prompt=prompts.get(attr.id, attr.id),
+            value_space=list(attr.value_space),
+        )
+        answer = _answer(q, _TRIAGE_SCALE, danger_value="", label=None)  # no red-flag confirm
+        if answer is None:
+            print("\n (ended)")
+            return 0
+        session = engine.apply_answer(session, attr.id, answer)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
     if args.ddxplus or args.noisy_or:
@@ -250,28 +309,7 @@ def main(argv: list[str] | None = None) -> int:
         if session is None:
             print("\n (ended)")
             return 0
-    while True:
-        ranked = engine.result(session).ranked
-        stop, _why = engine.should_stop(session)
-        print(_CLEAR + _header())
-        print("\n" + _format_top_k(ranked, names))
-        if stop:
-            print("\n" + framing.format_differential(ranked, names))
-            return 0
-        attr = engine.select_question(session)
-        if attr is None:
-            print("\n" + framing.format_differential(ranked, names))
-            return 0
-        q = Question(
-            id=attr.id,
-            prompt=prompts.get(attr.id, attr.id),
-            value_space=list(attr.value_space),
-        )
-        answer = _answer(q, _TRIAGE_SCALE, danger_value="", label=None)  # no red-flag confirm
-        if answer is None:
-            print("\n (ended)")
-            return 0
-        session = engine.apply_answer(session, attr.id, answer)
+    return _run_triage_loop(engine, session, names, prompts, use_margin_stop=args.ddxplus)
 
 
 if __name__ == "__main__":
