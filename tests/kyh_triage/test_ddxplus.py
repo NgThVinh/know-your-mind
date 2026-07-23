@@ -80,8 +80,9 @@ def test_load_evidences_keeps_binary_including_antecedents(tmp_path: Path) -> No
     # antecedent E_3 is now kept (binary); only the multi-choice E_4 is dropped.
     assert set(evidences) == {"E_1", "E_2", "E_3"}
     assert evidences["E_1"] == ddxplus.EvidenceMeta(
-        code="E_1", question_en="Do you have symptom one?"
+        code="E_1", question_en="Do you have symptom one?", is_antecedent=False
     )
+    assert evidences["E_3"].is_antecedent is True
 
 
 def test_load_conditions_keeps_symptoms_and_antecedents(tmp_path: Path) -> None:
@@ -221,12 +222,125 @@ def test_derive_sex_gates_gates_single_sex_evidence() -> None:
     assert gates == {"E_preg": "F", "E_prostate": "M"}
 
 
-def test_sex_precondition_builds_predicate() -> None:
-    assert ddxplus._sex_precondition(None) is None  # noqa: SLF001
-    pred = ddxplus._sex_precondition("F")  # noqa: SLF001
-    assert pred is not None
-    assert pred.evaluate({"SEX": "F"}) is True
-    assert pred.evaluate({"SEX": "M"}) is False
+def test_build_precondition_combines_sex_and_gate_symptom() -> None:
+    assert ddxplus._build_precondition(None, None) is None  # noqa: SLF001
+
+    sex_only = ddxplus._build_precondition("F", None)  # noqa: SLF001
+    assert sex_only is not None
+    assert sex_only.evaluate({"SEX": "F"}) is True
+    assert sex_only.evaluate({"SEX": "M"}) is False
+
+    gate_only = ddxplus._build_precondition(None, "cough")  # noqa: SLF001
+    assert gate_only is not None
+    assert gate_only.evaluate({"cough": "yes"}) is True
+    assert gate_only.evaluate({"cough": "probably_yes"}) is True
+    assert gate_only.evaluate({"cough": "no"}) is False
+    assert gate_only.evaluate({}) is False
+
+    both = ddxplus._build_precondition("F", "cough")  # noqa: SLF001
+    assert both is not None
+    assert both.evaluate({"SEX": "F", "cough": "yes"}) is True
+    assert both.evaluate({"SEX": "M", "cough": "yes"}) is False
+    assert both.evaluate({"SEX": "F", "cough": "no"}) is False
+
+
+def test_derive_antecedent_gates_finds_full_coverage_symptom() -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A",
+            symptom_codes=frozenset({"cough"}),
+            antecedent_codes=frozenset({"daycare"}),
+        ),
+        "Condition B": ddxplus.ConditionMeta(
+            name="Condition B",
+            symptom_codes=frozenset({"cough"}),
+            antecedent_codes=frozenset({"daycare"}),
+        ),
+        "Condition C": ddxplus.ConditionMeta(
+            name="Condition C", symptom_codes=frozenset({"cough"}), antecedent_codes=frozenset()
+        ),
+    }
+    tallies = ddxplus.Tallies(
+        cells={
+            ("Condition A", "cough"): {"yes": 8.0, "no": 2.0},
+            ("Condition B", "cough"): {"yes": 7.0, "no": 3.0},
+            ("Condition C", "cough"): {"yes": 9.0, "no": 1.0},
+            ("Condition A", "daycare"): {"yes": 5.0, "no": 5.0},
+            ("Condition B", "daycare"): {"yes": 4.0, "no": 6.0},
+        },
+        sex_gates={},
+    )
+
+    gates = ddxplus._derive_antecedent_gates(  # noqa: SLF001
+        conditions, tallies, antecedent_codes={"daycare"}, symptom_codes={"cough"}
+    )
+
+    assert gates == {"daycare": "cough"}
+
+
+def test_derive_antecedent_gates_leaves_ungated_when_no_full_coverage_symptom() -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A",
+            symptom_codes=frozenset({"cough"}),
+            antecedent_codes=frozenset({"daycare"}),
+        ),
+        "Condition B": ddxplus.ConditionMeta(
+            name="Condition B", symptom_codes=frozenset(), antecedent_codes=frozenset({"daycare"})
+        ),
+    }
+    tallies = ddxplus.Tallies(
+        cells={
+            ("Condition A", "cough"): {"yes": 8.0, "no": 2.0},
+            # Condition B is never tallied for "cough" -- structurally inapplicable
+            # there, so "cough" cannot achieve full coverage of daycare's own
+            # applicable-condition set.
+            ("Condition A", "daycare"): {"yes": 5.0, "no": 5.0},
+            ("Condition B", "daycare"): {"yes": 4.0, "no": 6.0},
+        },
+        sex_gates={},
+    )
+
+    gates = ddxplus._derive_antecedent_gates(  # noqa: SLF001
+        conditions, tallies, antecedent_codes={"daycare"}, symptom_codes={"cough"}
+    )
+
+    assert gates == {}
+
+
+def test_derive_antecedent_gates_prefers_most_specific_symptom() -> None:
+    conditions = {
+        "Condition A": ddxplus.ConditionMeta(
+            name="Condition A",
+            symptom_codes=frozenset({"cough", "pain"}),
+            antecedent_codes=frozenset({"daycare"}),
+        ),
+        "Condition B": ddxplus.ConditionMeta(
+            name="Condition B", symptom_codes=frozenset({"pain"}), antecedent_codes=frozenset()
+        ),
+        "Condition C": ddxplus.ConditionMeta(
+            name="Condition C", symptom_codes=frozenset({"pain"}), antecedent_codes=frozenset()
+        ),
+    }
+    tallies = ddxplus.Tallies(
+        cells={
+            ("Condition A", "cough"): {"yes": 8.0, "no": 2.0},
+            ("Condition A", "pain"): {"yes": 8.0, "no": 2.0},
+            ("Condition B", "pain"): {"yes": 8.0, "no": 2.0},
+            ("Condition C", "pain"): {"yes": 8.0, "no": 2.0},
+            ("Condition A", "daycare"): {"yes": 5.0, "no": 5.0},
+        },
+        sex_gates={},
+    )
+    # Both "cough" and "pain" are majority findings in Condition A (daycare's
+    # only applicable condition), but "pain" is broadly majority (breadth=3)
+    # while "cough" is narrower (breadth=1) -- the narrower one is preferred
+    # as the more informative, specific gate.
+    gates = ddxplus._derive_antecedent_gates(  # noqa: SLF001
+        conditions, tallies, antecedent_codes={"daycare"}, symptom_codes={"cough", "pain"}
+    )
+
+    assert gates == {"daycare": "cough"}
 
 
 def test_build_store_adds_sex_attribute_and_seeds_it(tmp_path: Path) -> None:
@@ -268,16 +382,25 @@ def test_ddxplus_gating_excludes_the_other_sex() -> None:
         config=EngineConfig(max_questions=None),
     )
 
-    # Female-only evidences, gated to SEX=F (True for F, False for M).
+    # Female-only evidences: any attribute whose precondition CONTAINS a
+    # SEX==F clause (identified by clause inspection, not evaluate() -- some
+    # of these are antecedents that also carry an independently-derived
+    # gate-symptom clause, so evaluate({"SEX": "F"}) alone may correctly be
+    # False for them; the AND-combined precondition is still SEX-restricted).
     gated_female = {
         a.id
         for a in store.list_attributes()
-        if a.precondition is not None
-        and a.precondition.evaluate({"SEX": "F"})
-        and not a.precondition.evaluate({"SEX": "M"})
+        if a.precondition is not None and (ddxplus.SEX_ATTR, {"F"}) in a.precondition.clauses
     }
     # Sanity: the known DDXPlus female-only codes are among the derived gates.
     assert {"E_167", "E_145", "E_163", "E_100"} <= gated_female
+    # Attributes gated by SEX alone (no additional antecedent-gate clause) --
+    # these are the ones SEX=F alone must fully unlock.
+    sex_only_female = {
+        a.id
+        for a in store.list_attributes()
+        if a.id in gated_female and a.precondition is not None and len(a.precondition.clauses) == 1
+    }
 
     male = engine.apply_answer(engine.start_session(SessionMode.GUESS), "SEX", "M")
     male_eligible = {a.id for a in engine.eligible_attributes(male)}
@@ -285,7 +408,9 @@ def test_ddxplus_gating_excludes_the_other_sex() -> None:
 
     female = engine.apply_answer(engine.start_session(SessionMode.GUESS), "SEX", "F")
     female_eligible = {a.id for a in engine.eligible_attributes(female)}
-    assert gated_female <= female_eligible, "female-only evidence should be eligible for SEX=F"
+    assert sex_only_female <= female_eligible, (
+        "SEX-only-gated evidence should be eligible for SEX=F"
+    )
 
 
 def test_build_store_drives_every_condition_into_its_own_top_3() -> None:

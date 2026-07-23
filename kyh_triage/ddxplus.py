@@ -60,13 +60,16 @@ def fetch_file(name: str, cache_dir: Path) -> Path:
 class EvidenceMeta:
     code: str
     question_en: str
+    is_antecedent: bool = False
 
 
 def load_evidences(path: Path) -> dict[str, EvidenceMeta]:
     """Parse release_evidences.json; keep binary evidences (symptoms and antecedents)."""
     raw = json.loads(path.read_text())
     return {
-        code: EvidenceMeta(code=code, question_en=meta["question_en"])
+        code: EvidenceMeta(
+            code=code, question_en=meta["question_en"], is_antecedent=meta["is_antecedent"]
+        )
         for code, meta in raw.items()
         if meta["data_type"] == "B"
     }
@@ -159,10 +162,56 @@ def _derive_sex_gates(sex_yes: dict[str, dict[str, float]]) -> dict[str, str]:
     return gates
 
 
-def _sex_precondition(required_sex: str | None) -> Predicate | None:
-    if required_sex is None:
-        return None
-    return Predicate(clauses=[(SEX_ATTR, {required_sex})])
+def _build_precondition(required_sex: str | None, gate_symptom: str | None) -> Predicate | None:
+    """AND-combine the SEX-gate clause and the antecedent-gate-symptom clause
+    -- an attribute can be gated by neither, either, or both."""
+    clauses: list[tuple[str, set[str]]] = []
+    if required_sex is not None:
+        clauses.append((SEX_ATTR, {required_sex}))
+    if gate_symptom is not None:
+        clauses.append((gate_symptom, {"yes", "probably_yes"}))
+    return Predicate(clauses=clauses) if clauses else None
+
+
+def _derive_antecedent_gates(
+    conditions: dict[str, ConditionMeta],
+    tallies: Tallies,
+    antecedent_codes: set[str],
+    symptom_codes: set[str],
+) -> dict[str, str]:
+    """For each antecedent, find the symptom that's a majority finding
+    (yes > no) across EVERY condition the antecedent applies to -- full
+    coverage, not partial -- preferring the most globally specific (narrowest
+    breadth across all conditions) such symptom, so a broadly common symptom
+    like "pain" never wins over a genuinely characteristic one. An antecedent
+    with no qualifying symptom is left ungated (existing default: always
+    eligible). Verified against real DDXPlus data during design: ~89% of
+    antecedents get a clean gate this way (e.g. "daycare attendance" gates
+    behind "cough" for the throat/respiratory conditions it applies to)."""
+
+    def is_majority(condition_name: str, code: str) -> bool:
+        counts = tallies.cells.get((condition_name, code))
+        return counts is not None and counts["yes"] > counts["no"]
+
+    def global_breadth(code: str) -> int:
+        return sum(1 for name in conditions if is_majority(name, code))
+
+    gates: dict[str, str] = {}
+    for antecedent in antecedent_codes:
+        applicable_to = [
+            name for name, meta in conditions.items() if antecedent in meta.applicable_codes
+        ]
+        if not applicable_to:
+            continue
+        best: tuple[int, str] | None = None
+        for symptom in symptom_codes:
+            if all(is_majority(name, symptom) for name in applicable_to):
+                breadth = global_breadth(symptom)
+                if best is None or breadth < best[0]:
+                    best = (breadth, symptom)
+        if best is not None:
+            gates[antecedent] = best[1]
+    return gates
 
 
 class _DDXPlusSeedSource(SeedSource):
@@ -205,12 +254,20 @@ def build_store(cache_dir: Path | None = None) -> InMemoryStore:
     }
     tallies = tally_counts(csv_path, conditions, binary_codes)
 
+    antecedent_codes = {code for code in used_codes if evidences[code].is_antecedent}
+    symptom_codes = used_codes - antecedent_codes
+    antecedent_gates = _derive_antecedent_gates(
+        conditions, tallies, antecedent_codes, symptom_codes
+    )
+
     objects = [Object(id=name, labels={"display": name}) for name in conditions]
     attributes = [
         Attribute(
             id=code,
             value_space=list(VALUE_SPACE),
-            precondition=_sex_precondition(tallies.sex_gates.get(code)),
+            precondition=_build_precondition(
+                tallies.sex_gates.get(code), antecedent_gates.get(code)
+            ),
         )
         for code in used_codes
     ]
