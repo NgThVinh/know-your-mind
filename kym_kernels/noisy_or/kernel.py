@@ -5,6 +5,7 @@ from kym.storage.base import KnowledgeStore
 from kym_kernels.noisy_or.belief import NoisyORBelief
 from kym_kernels.noisy_or.config import NoisyORConfig
 from kym_kernels.noisy_or.inference import variational_update
+from kym_kernels.noisy_or.information_gain import expected_information_gain
 from kym_kernels.noisy_or.params import parameterize
 
 _POSITIVE_TOKENS = frozenset({"yes", "probably_yes"})
@@ -59,7 +60,18 @@ class NoisyORKernel(InferenceKernel):
         )
 
     def information_gain(self, attribute_id: str, belief: BeliefState) -> float:
-        raise NotImplementedError  # Task 4
+        assert isinstance(belief, NoisyORBelief)  # noqa: S101
+        if attribute_id in belief.evidence_pos or attribute_id in belief.evidence_neg:
+            return 0.0
+        return expected_information_gain(
+            belief.params,
+            belief.marginals,
+            belief.evidence_pos,
+            belief.evidence_neg,
+            attribute_id,
+            self._config.variational_max_iter,
+            self._config.variational_tol,
+        )
 
     def result(self, belief: BeliefState) -> KernelResult:
         raise NotImplementedError  # Task 5

@@ -81,6 +81,24 @@ def test_update_explaining_away_end_to_end() -> None:
     assert after_both.marginals["dengue"] == pytest.approx(0.547097, abs=1e-4)
 
 
+def test_information_gain_prefers_the_more_informative_symptom() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+    belief = kernel.update(belief, "fever", "yes")
+
+    ig = kernel.information_gain("runny_nose", belief)
+
+    assert ig > 0.0
+
+
+def test_information_gain_of_already_asked_attribute_is_zero() -> None:
+    kernel = _kernel(_toy_store())
+    belief = kernel.init_belief({"flu", "dengue"}, priors={"flu": 1.0, "dengue": 1.0})
+    belief = kernel.update(belief, "fever", "yes")
+
+    assert kernel.information_gain("fever", belief) == 0.0
+
+
 def test_update_non_binary_answer_is_a_no_op() -> None:
     """A non-yes/no token (e.g. a demographic like SEX's "M"/"F") isn't modeled by this
     kernel's causal graph -- contributes no evidence, same as "unknown"."""
