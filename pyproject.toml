@@ -54,3 +54,9 @@ unused-ignore-comment = "warn"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# kym_kernels/ introduced test-file basenames (test_dependency.py, test_inference.py)
+# that collide with existing tests/ subdirectories under the default "prepend" import
+# mode (no tests/**/__init__.py files, by convention -- see tests/kym_kernels/).
+# importlib mode imports each test file by its own path, not a shared top-level
+# module namespace, so same-named files in different directories never collide.
+addopts = "--import-mode=importlib"
