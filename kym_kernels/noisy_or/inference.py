@@ -39,9 +39,9 @@ def variational_update(
     # ponytail: early-exit keeps last_delta exactly 0.0 (no fp noise from sigmoid(log-odds(prior)))
     if not evidence:
         return mu, 0.0
-    _eps = 1e-9  # ponytail: clamp avoids log(0) when a single candidate normalizes to prior=1.0
+    _eps = 1e-9  # ponytail: symmetric clamp avoids log(0) at prior=0.0 or prior=1.0
     log_odds_prior = {
-        d: math.log(min(p, 1 - _eps) / max(1 - p, _eps))
+        d: math.log(max(_eps, min(p, 1 - _eps)) / max(_eps, min(1 - p, 1 - _eps)))
         for d, p in ((d, params.prior[d]) for d in diseases)
     }
 

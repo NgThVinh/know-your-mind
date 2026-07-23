@@ -157,12 +157,13 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="include the emergency red-flag pre-screen before triage (skipped by default)",
     )
-    parser.add_argument(
+    store_group = parser.add_mutually_exclusive_group()
+    store_group.add_argument(
         "--ddxplus",
         action="store_true",
         help="use the real ingested DDXPlus store instead of the curated demo schema",
     )
-    parser.add_argument(
+    store_group.add_argument(
         "--noisy-or",
         action="store_true",
         help="use the multi-disease noisy-OR kernel over the real DDXPlus store"
