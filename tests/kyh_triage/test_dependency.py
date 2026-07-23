@@ -3,7 +3,8 @@ import sys
 from pathlib import Path
 
 _PKG = Path(__file__).resolve().parents[2] / "kyh_triage"
-_ALLOWED_LOCAL = {"kym", "kyh_triage"}
+# apps → kernels → core (CLAUDE.md invariant 2)
+_ALLOWED_LOCAL = {"kym", "kyh_triage", "kym_kernels"}
 
 
 def _imported_roots() -> list[tuple[str, str]]:

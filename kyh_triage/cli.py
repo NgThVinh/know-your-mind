@@ -22,6 +22,8 @@ from kym.kernel.likelihood import SoftLikelihood
 from kym.kernel.naive_bayes import NaiveBayesKernel
 from kym.model.enums import SessionMode
 from kym.storage.memory import InMemoryStore
+from kym_kernels.noisy_or.config import NoisyORConfig
+from kym_kernels.noisy_or.kernel import NoisyORKernel
 
 _CLEAR = "\033[2J\033[H"
 _RED_FLAG_IDS = {f.id for f in RED_FLAGS}
@@ -135,6 +137,19 @@ def _ddxplus_engine(store: InMemoryStore) -> InferenceEngine:
     )
 
 
+def _noisy_or_engine(store: InMemoryStore) -> InferenceEngine:
+    """Same DDXPlus store as --ddxplus, driven by the multi-disease noisy-OR
+    kernel instead of NaiveBayesKernel -- proves the seam accepts a second,
+    heavier kernel with zero data migration (docs/noisy-or-kernel-spec.md)."""
+    kernel = NoisyORKernel(store=store, config=NoisyORConfig())
+    return InferenceEngine(
+        store=store,
+        kernel=kernel,
+        gating=PreconditionGating(),
+        config=EngineConfig(max_questions=None),
+    )
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Know-Your-Health triage demo")
     parser.add_argument(
@@ -147,16 +162,22 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="use the real ingested DDXPlus store instead of the curated demo schema",
     )
+    parser.add_argument(
+        "--noisy-or",
+        action="store_true",
+        help="use the multi-disease noisy-OR kernel over the real DDXPlus store"
+        " instead of NaiveBayesKernel",
+    )
     return parser.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    if args.ddxplus:
+    if args.ddxplus or args.noisy_or:
         print(_CLEAR + _header())
         print("\n Building store from real DDXPlus data (cached after first run)...")
         store = ddxplus.build_store()
-        engine = _ddxplus_engine(store)
+        engine = _noisy_or_engine(store) if args.noisy_or else _ddxplus_engine(store)
         names = {o.id: o.id for o in store.list_objects()}
         evidences = ddxplus.load_evidences(
             ddxplus.fetch_file("release_evidences.json", ddxplus.default_cache_dir())
@@ -177,7 +198,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. Belief-driven questioning with a live top-k.
     session = engine.start_session(SessionMode.GUESS)
-    if args.ddxplus:
+    if args.ddxplus or args.noisy_or:
         session = _apply_sex(engine, session)
         if session is None:
             print("\n (ended)")
