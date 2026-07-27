@@ -1,12 +1,11 @@
-# KYH Vinmec Hierarchical Knowledge Base — Design
+# KYH Vinmec Symptom Knowledge Base — Design
 
 **Phase 2 slice.** Builds a third, independent `kyh_triage` data source (alongside the curated
 demo schema and the DDXPlus ingestion) from `.data/Vinmec_crawl_md/` — 80,156 Vietnamese medical
-articles (781 MB), LLM-extracted into a disease × symptom knowledge base with a **hierarchical
-symptom ontology** (parent/child, e.g. "Đau bụng" → "Đau bụng dưới"). Built entirely on the frozen
-`kym` core; the only core-adjacent addition is a new `KnowledgeStore` backend, which is a sanctioned
-extension point (`CLAUDE.md`: "Add a storage backend: implement `KnowledgeStore`"), not a change to
-an existing interface.
+articles (781 MB), LLM-extracted into a disease × symptom knowledge base. Built entirely on the
+frozen `kym` core; the only core-adjacent addition is a new `KnowledgeStore` backend, which is a
+sanctioned extension point (`CLAUDE.md`: "Add a storage backend: implement `KnowledgeStore`"), not
+a change to an existing interface.
 
 ## Goal
 
@@ -14,20 +13,38 @@ Turn the raw Vinmec corpus into a seeded `kym` store where:
 
 1. Diseases are canonical `Object`s and symptoms are canonical `Attribute`s, both extracted and
    deduplicated from free-text articles by an LLM.
-2. Symptoms form a **two-level hierarchy**: broad parent symptoms (no precondition) and specific
-   child symptoms gated behind their parent via the existing `Predicate` mechanism.
-3. The triage session naturally asks broad questions before specific ones, and specific
-   child questions become eligible only once their parent is confirmed — **no changes to
-   `kym/engine`, `kym/kernel`, or `kym/model`**. This is a direct extension of the
-   `cough` → `cough_productive` gate already proven in `kyh_triage/schema.py`.
+2. The extractor captures symptoms at **whatever granularity the source text expresses** — both
+   general/category-level mentions ("Đau bụng") and specific/localized ones ("Đau bụng dưới") —
+   but they land in the store as a **flat, sibling vocabulary**, not a parent/child tree.
+3. Question order is decided **entirely by `kym`'s existing information-gain ranking** — no
+   `Predicate` gating, no forced generic-before-specific ordering, **no changes to `kym/engine`,
+   `kym/kernel`, or `kym/model`**.
+
+**Why not a hierarchy (rejected during brainstorming).** The initial draft of this design gated
+specific symptoms behind their general counterpart via `Predicate`, reasoning that a general
+symptom "reduces more entropy" and should always be asked first. That reasoning doesn't hold:
+information gain rewards *discriminative* power, not *breadth*. A symptom present across most
+candidates (a broad, common one) produces a small expected belief shift when answered — most
+candidates already agree on it — while a symptom concentrated in only one or two conditions can
+produce a much sharper split despite being the "specific" one. Forcing generic-before-specific
+would have fought the kernel's actual job, which is to ask whichever question is truly most
+informative next, general or specific. Separately, unlike `cough` → `cough_productive` (a modifier
+that is genuinely meaningless before the base fact — "is the cough productive" presupposes a
+cough), a specific symptom like "Đau bụng dưới" is a perfectly well-formed standalone question — a
+patient can answer it without ever being asked about abdominal pain in general. There is no
+applicability reason to gate it either. Net effect: the extractor still captures both granularities
+(that data is real and worth keeping), but nothing downstream treats one as contingent on the
+other — they're independent attributes and `kym`'s existing IG-argmax orders them correctly on its
+own.
 
 Scope decided during brainstorming:
 
 - **Full corpus, LLM-triaged** — all 80,156 files are classified; only articles the triage stage
   identifies as disease/symptom education content proceed to extraction (most of the corpus is
   drug-info pages, hospital news, and hiring announcements, and is discarded at stage 1).
-- **Two-level hierarchy only** (parent → child), not arbitrary-depth trees — matches the worked
-  example ("Đau bụng" → "Đau bụng dưới") and keeps each `Predicate` to a single clause.
+- **Flat symptom vocabulary at any granularity** — general and specific symptom mentions are both
+  extracted and both kept as independent canonical attributes; no parent/child structure, no
+  `Predicate` gating between them.
 - **First LLM provider is Google Gemini**, read from `GOOGLE_API_KEY`, behind a small provider
   seam so a second provider can be added later without changing call sites.
 - Persisted via a new `SqliteStore` (below) so the multi-stage, hours-long pipeline is resumable
@@ -102,18 +119,27 @@ first ~500 chars. Output: one of `disease_article | drug_info | irrelevant`. Onl
 **Stage 2 — per-article extraction (`extract.py`).** Stronger model (`gemini-2.5-flash`). For each
 surviving article, extract:
 - the disease(s) the article is about (raw Vietnamese name as written),
-- every symptom mention, each tagged with a qualifier — one of
-  `defining | common | occasional | rare` — and an optional raw parent-category hint if the text
-  implies a broader category (e.g. "đau bụng dưới" naturally suggesting "đau bụng").
+- every symptom mention **at whatever granularity the text states it**, each tagged with a
+  qualifier — one of `defining | common | occasional | rare`. The prompt explicitly asks for both
+  general and specific mentions when the text has both (e.g. an article discussing "đau bụng"
+  broadly and "đau bụng dưới" as one specific presentation yields two separate symptom mentions,
+  not one collapsed into the other) — no parent/category hint is requested; each mention stands on
+  its own.
 
-**Stage 3 — canonicalization (`ontology.py`).** Merges raw mentions across all articles into stable
-canonical ids with parent links, producing `ontology.json`. Chosen approach: **extract-then-cluster**
-— embed every raw mention (Gemini embeddings API), cluster by cosine similarity, then one batched
-LLM pass per cluster assigns the canonical Vietnamese label and parent. This decouples
-canonicalization cost from corpus size and gives the LLM the full set of variants at once (more
-consistent than growing a registry incrementally article-by-article, which was considered and
-rejected: an ever-growing in-prompt registry gets slower, costlier, and less consistent as it
-scales toward the hundreds of entries expected from 80k articles).
+**Stage 3 — canonicalization (`ontology.py`).** Merges raw mentions across all articles into a
+**flat** set of canonical symptom ids, producing `ontology.json`. Chosen approach:
+**extract-then-cluster** — embed every raw mention (Gemini embeddings API), cluster by cosine
+similarity, then one batched LLM pass per cluster assigns the canonical Vietnamese label and
+aliases. This decouples canonicalization cost from corpus size and gives the LLM the full set of
+variants at once (more consistent than growing a registry incrementally article-by-article, which
+was considered and rejected: an ever-growing in-prompt registry gets slower, costlier, and less
+consistent as it scales toward the hundreds of entries expected from 80k articles).
+
+Clustering here only ever **merges true synonyms/near-duplicate phrasings** of the same real-world
+symptom (e.g. "đau dạ dày" and "đau bao tử" both meaning stomach pain) into one canonical id — it
+must not merge a general and a specific symptom into each other (they're genuinely different
+symptoms, e.g. "đau bụng" and "đau bụng dưới" stay as two distinct canonical ids). The clustering
+prompt is written to preserve this distinction explicitly.
 
 **Stage 4 — evidence aggregation (`aggregate.py`).** For each (disease, canonical symptom) pair,
 count qualifier occurrences across articles into `evidence.jsonl`, then convert to Dirichlet
@@ -133,25 +159,27 @@ Multiple articles about the same (disease, symptom) pair accumulate additively t
 `Learner.seed`'s normal behavior — no extra aggregation code beyond counting qualifier occurrences.
 
 **Stage 5 — store construction (`build.py`).** One `Object` per canonical disease, one `Attribute`
-per canonical symptom — child symptoms get
-`precondition=Predicate(clauses=[(parent_id, {"yes", "probably_yes"})])`, top-level symptoms get
-`precondition=None`. A `_VinmecSeedSource(SeedSource)` (same shape as `ddxplus.py`'s
-`_DDXPlusSeedSource`) turns `evidence.jsonl` into `SeedRecord`s with `obs_id` derived from
-`(disease_id, symptom_id)` for idempotent re-ingest, applied via `Learner.seed` into a `SqliteStore`
-at a cache path (default `~/.cache/kyh_triage/vinmec/store.db`).
+per canonical symptom, **all with `precondition=None`** — general and specific symptoms alike are
+independent, ungated attributes; `kym`'s existing `information_gain`/`select_question` ranking
+decides which gets asked first, per-session, from the actual seeded counts. A
+`_VinmecSeedSource(SeedSource)` (same shape as `ddxplus.py`'s `_DDXPlusSeedSource`) turns
+`evidence.jsonl` into `SeedRecord`s with `obs_id` derived from `(disease_id, symptom_id)` for
+idempotent re-ingest, applied via `Learner.seed` into a `SqliteStore` at a cache path (default
+`~/.cache/kyh_triage/vinmec/store.db`).
 
 ## JSON schemas
 
-**`ontology.json`** — canonical vocabulary, hand-reviewable before it's trusted:
+**`ontology.json`** — canonical vocabulary, hand-reviewable before it's trusted. Flat: no
+`parent_id`, general and specific symptoms are plain siblings, distinguished only by their label:
 
 ```json
 {
   "symptoms": [
-    {"id": "abdominal_pain",         "vi_label": "Đau bụng",                  "parent_id": null},
-    {"id": "abdominal_pain_lower",   "vi_label": "Đau bụng dưới",             "parent_id": "abdominal_pain"},
-    {"id": "abdominal_pain_upper",   "vi_label": "Đau bụng trên (thượng vị)", "parent_id": "abdominal_pain"},
-    {"id": "abdominal_pain_colicky", "vi_label": "Đau quặn bụng",             "parent_id": "abdominal_pain"},
-    {"id": "fever",                  "vi_label": "Sốt",                       "parent_id": null}
+    {"id": "abdominal_pain",         "vi_label": "Đau bụng",                  "aliases": []},
+    {"id": "abdominal_pain_lower",   "vi_label": "Đau bụng dưới",             "aliases": []},
+    {"id": "abdominal_pain_upper",   "vi_label": "Đau bụng trên (thượng vị)", "aliases": []},
+    {"id": "abdominal_pain_colicky", "vi_label": "Đau quặn bụng",             "aliases": []},
+    {"id": "fever",                  "vi_label": "Sốt",                       "aliases": []}
   ],
   "diseases": [
     {"id": "gastritis", "vi_label": "Viêm dạ dày", "aliases": ["Đau dạ dày", "Đau bao tử"], "icd10": null}
@@ -179,35 +207,39 @@ No engine, kernel, or model code changes. The full session loop, unchanged:
 ```
 loop:
     eligible = [a for a in all_attributes if gating.is_eligible(a, session.answers)]
-    #   top-level symptoms (precondition=None)              -> eligible from turn 1
-    #   child symptoms (precondition=Predicate([(parent_id,
-    #     {"yes","probably_yes"})]))                        -> NOT eligible until parent confirmed
-    #   parent answered "no"                                -> children never become eligible this session
+    #   every Vinmec symptom has precondition=None -> all are eligible from turn 1,
+    #   general and specific alike. No structural ordering is imposed.
 
     attr = argmax(eligible, key=lambda a: kernel.information_gain(a.id, session.belief))
-    #   broad-first falls out for free: broad/parent symptoms are the ONLY eligible ones
-    #   early on, and among whichever set is currently eligible, IG-argmax already picks
-    #   the most discriminating one -- no hand-tuned priority score.
+    #   whichever symptom best splits the CURRENT belief wins, regardless of whether it
+    #   reads as "general" or "specific" in Vietnamese. Early on, when the candidate set
+    #   is still broad, a common category-level symptom often does win, simply because it
+    #   happens to separate large clusters of candidates well -- but that's an emergent
+    #   property of the seeded data, not a rule the engine enforces. A sharply diagnostic
+    #   specific symptom is free to outrank it, and should.
 
     answer = ask(attr)
     session = engine.apply_answer(session, attr.id, answer)
-    #   if attr was a parent and answer in {"yes","probably_yes"}: its children's Predicate
-    #   now evaluates True -> they enter `eligible` next iteration and compete on IG like
-    #   any other question. This is the "dynamically increase priority of child symptoms"
-    #   requirement, implemented entirely by existing kym/engine + kym/kernel code.
+    #   belief updates from cell.mean(attr.id, answer) exactly as for any other attribute;
+    #   no eligibility side-effects since nothing is gated on this answer.
 ```
 
 ## Testing
 
 - `SqliteStore` ↔ `InMemoryStore` parity tests (above).
-- A hand-built 1-parent/2-children fixture (same shape as `schema.py`'s `cough`/`cough_productive`
-  gate) asserting gating behavior in isolation — no LLM involved, fast, deterministic.
+- A hand-built fixture with one broad, low-discriminative symptom (near-uniform `yes` across most
+  candidates) and one narrow, high-discriminative symptom (concentrated in a single candidate),
+  asserting that `kernel.information_gain` ranks the **narrow** one higher — a regression test that
+  locks in the design's core premise (IG rewards discriminative power, not breadth) so it can't
+  silently regress into "always ask the general one first" behavior. No LLM involved.
 - Unit tests for `QUALIFIER_COUNTS` conversion and `_VinmecSeedSource.iter_records` against inline
   fixture `evidence.jsonl` rows — no network.
 - A ~15-article golden set with manually-verified expected extractions, run through stages 1–2
-  before the full 80k pass, to catch prompt-quality problems cheaply.
-- A human-reviewable dump of the final `ontology.json` (parent/child counts, orphan-symptom rate)
-  for manual review before it's wired into the production store — medical content feeding a
+  before the full 80k pass, to catch prompt-quality problems cheaply — including at least one
+  article that mentions both a general and a specific symptom, to confirm stage 2 extracts both
+  as separate mentions and stage 3 keeps them as separate canonical ids.
+- A human-reviewable dump of the final `ontology.json` (duplicate/alias merges, symptom count) for
+  manual review before it's wired into the production store — medical content feeding a
   non-diagnostic tool warrants a manual look, same spirit as the clinical-cell caveats already
   documented in `docs/kyh-data-sources.md`.
 - One integration-style test (network-skippable, mirroring `test_ddxplus.py`'s pattern) that opens
@@ -216,7 +248,7 @@ loop:
 
 ## Non-goals (deferred)
 
-- Arbitrary-depth hierarchy (more than parent/child).
+- Any parent/child or `Predicate`-gated symptom structure (considered and rejected — see Goal).
 - A second LLM provider (the `Protocol` seam exists; only `GeminiProvider` is built).
 - ICD-10 VN cross-referencing / ICD code assignment for extracted diseases.
 - Vietnam-specific incidence priors (GBD/STEPS) — this slice seeds cells (`P(symptom | disease)`),
