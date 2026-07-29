@@ -142,7 +142,27 @@ class SqliteStore(KnowledgeStore):
         self._conn.commit()
 
     def cells_for_attribute(self, attribute_id: str) -> Iterable[tuple[str, Cell]]:
-        return [(o.id, self.get_cell(o.id, attribute_id)) for o in self.list_objects()]
+        attribute = self.get_attribute(attribute_id)  # 1 query; raises KeyError if unknown
+        cell_rows: dict[str, tuple[str, str]] = {
+            r[0]: (r[1], r[2])
+            for r in self._conn.execute(
+                "SELECT object_id, counts, provenance FROM cells WHERE attribute_id = ?",
+                (attribute_id,),
+            ).fetchall()
+        }
+        result = []
+        for obj in self.list_objects():
+            if obj.id in cell_rows:
+                counts_raw, prov_raw = cell_rows[obj.id]
+                cell = Cell(
+                    counts=json.loads(counts_raw),
+                    provenance=[Provenance(**p) for p in json.loads(prov_raw)],
+                    value_space=attribute.value_space,
+                )
+            else:
+                cell = Cell(value_space=attribute.value_space)
+            result.append((obj.id, cell))
+        return result
 
     def get_priors(self) -> dict[str, Prior]:
         rows = self._conn.execute("SELECT object_id, weight, strata FROM priors").fetchall()
@@ -154,8 +174,20 @@ class SqliteStore(KnowledgeStore):
         }
 
     def bulk_put(self, cells: Iterable[tuple[str, str, Cell]]) -> None:
-        for object_id, attribute_id, cell in cells:
-            self.put_cell(object_id, attribute_id, cell)
+        self._conn.executemany(
+            "INSERT OR REPLACE INTO cells (object_id, attribute_id, counts, provenance) "
+            "VALUES (?, ?, ?, ?)",
+            [
+                (
+                    object_id,
+                    attribute_id,
+                    json.dumps(cell.counts),
+                    json.dumps([_provenance_to_dict(p) for p in cell.provenance]),
+                )
+                for object_id, attribute_id, cell in cells
+            ],
+        )
+        self._conn.commit()
 
 
 def _encode_predicate(predicate: Predicate | None) -> str | None:

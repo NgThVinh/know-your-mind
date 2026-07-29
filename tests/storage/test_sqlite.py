@@ -90,6 +90,10 @@ def test_get_cell_synthesizes_ignorance_prior_for_absent_cell(tmp_path: Path) ->
     assert cell.mean("yes") == pytest.approx(1 / 3)
 
 
+def test_get_cell_returns_ignorance_prior_for_unknown_object_id(tmp_path: Path) -> None:
+    assert _store(tmp_path).get_cell("nonexistent", "a1").counts == {}
+
+
 def test_get_cell_raises_key_error_for_unknown_attribute(tmp_path: Path) -> None:
     store = _store(tmp_path)
     with pytest.raises(KeyError):
