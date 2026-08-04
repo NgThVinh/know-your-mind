@@ -268,7 +268,7 @@ def main(argv: list[str] | None = None) -> int:
         if session is None:
             print("\n (ended)")
             return 0
-    return _run_triage_loop(ctx.engine, session, ctx.names, ctx.prompts, use_margin_stop=False)
+    return _run_triage_loop(ctx.engine, session, ctx.names, ctx.prompts, use_margin_stop=True)
 
 
 if __name__ == "__main__":

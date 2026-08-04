@@ -22,6 +22,7 @@ def expected_information_gain(  # noqa: PLR0913
     attribute_id: str,
     max_iter: int,
     tol: float,
+    damping: float = 1.0,
 ) -> float:
     """Expected reduction in summed marginal entropy from asking attribute_id
     (docs/noisy-or-kernel-spec.md sec 5). Non-negative by construction (clamped
@@ -36,10 +37,10 @@ def expected_information_gain(  # noqa: PLR0913
     p_off = 1 - p_on
 
     mu_on, _ = variational_update(
-        params, evidence_pos | {attribute_id}, evidence_neg, max_iter, tol
+        params, evidence_pos | {attribute_id}, evidence_neg, max_iter, tol, damping
     )
     mu_off, _ = variational_update(
-        params, evidence_pos, evidence_neg | {attribute_id}, max_iter, tol
+        params, evidence_pos, evidence_neg | {attribute_id}, max_iter, tol, damping
     )
     h_on = _total_entropy(mu_on)
     h_off = _total_entropy(mu_off)

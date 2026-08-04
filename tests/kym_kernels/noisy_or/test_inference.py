@@ -93,3 +93,38 @@ def test_variational_update_no_evidence_stays_at_prior() -> None:
     assert marginals["flu"] == pytest.approx(0.1, abs=1e-9)
     assert marginals["dengue"] == pytest.approx(0.02, abs=1e-9)
     assert last_delta == 0.0
+
+
+def test_variational_update_converges_on_demo_scenario() -> None:
+    """Regression for the Jacobi oscillation bug that caused marginals to spike
+    to ~100% on a realistic demo evidence sequence (fever+, cough+, body_aches-).
+    With Gauss-Seidel + damping=0.5, the solver converges cleanly to
+    sensible non-saturated marginals and last_delta << tol.
+    See Ponytail debt note: "repro.py" in scratchpad for the investigation.
+    """
+    from kyh_triage.schema import build_triage_store
+    from kym_kernels.noisy_or.config import NoisyORConfig
+    from kym_kernels.noisy_or.params import parameterize
+
+    store = build_triage_store()
+    cfg = NoisyORConfig(variational_damping=0.5)
+    candidates = {o.id for o in store.list_objects()}
+    uniform = {c: 1.0 / len(candidates) for c in candidates}
+    params = parameterize(store, candidates, uniform, cfg)
+
+    # The user's exact evidence sequence that triggered the spike:
+    pos = frozenset({"runny_nose", "headache", "fever", "sore_throat", "cough"})
+    neg = frozenset({"nausea", "sneezing", "itchy_eyes", "diarrhea", "photophobia", "body_aches"})
+
+    marginals, last_delta = variational_update(
+        params, pos, neg, cfg.variational_max_iter, cfg.variational_tol, cfg.variational_damping
+    )
+
+    # Converged (last_delta well under tol).
+    assert last_delta < cfg.variational_tol
+    # Non-saturated: nothing at or near 100%.
+    for m in marginals.values():
+        assert m < 0.95, f"{m} is saturated near 100%"
+    # Flu is *lowered* by answering "no" to body_aches (a hallmark flu symptom),
+    # not spiked to 100%.
+    assert marginals["influenza"] < 0.5

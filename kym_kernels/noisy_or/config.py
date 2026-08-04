@@ -9,6 +9,11 @@ class NoisyORConfig:
     # Variational inference
     variational_max_iter: int = 500
     variational_tol: float = 1e-6
+    # Damping factor for in-place Gauss-Seidel updates (0 < damping <= 1).
+    # Lower values improve stability on large, highly-coupled stores at the cost
+    # of slower convergence. 0.5 is a conservative default that converges reliably
+    # on the demo and DDXPlus stores without overshoot.
+    variational_damping: float = 0.5
 
     # Leak: P(finding present | no modeled disease active). Must be > 0 (invariant 4 --
     # a zero leak would make a symptom's absence-without-cause impossible, i.e. a hard

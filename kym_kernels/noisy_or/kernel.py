@@ -50,6 +50,7 @@ class NoisyORKernel(InferenceKernel):
             frozenset(neg),
             self._config.variational_max_iter,
             self._config.variational_tol,
+            self._config.variational_damping,
         )
         return NoisyORBelief(
             marginals=marginals,
@@ -71,6 +72,7 @@ class NoisyORKernel(InferenceKernel):
             attribute_id,
             self._config.variational_max_iter,
             self._config.variational_tol,
+            self._config.variational_damping,
         )
 
     def result(self, belief: BeliefState) -> KernelResult:
