@@ -28,9 +28,19 @@ def test_build_context_ddxplus_uses_naive_bayes_over_the_real_store() -> None:
     assert ctx.prompts
 
 
-def test_build_context_noisy_or_uses_the_non_normalized_kernel() -> None:
+def test_build_context_noisy_or_kernel_is_orthogonal_to_demo_data() -> None:
+    # The kernel axis is independent of the data axis: --noisy-or alone runs the
+    # NoisyOR kernel over the default demo store (no data flag, no download).
+    ctx = context.build_context("demo", "noisy_or")
+
+    assert {o.id for o in ctx.store.list_objects()} == set(schema.CONDITIONS)
+    session = ctx.engine.start_session(SessionMode.GUESS)
+    assert ctx.engine.result(session).is_normalized is False
+
+
+def test_build_context_noisy_or_combines_with_ddxplus_data() -> None:
     try:
-        ctx = context.build_context("noisy_or")
+        ctx = context.build_context("ddxplus", "noisy_or")
     except (urllib.error.URLError, OSError) as exc:
         pytest.skip(f"DDXPlus download unavailable: {exc}")
 

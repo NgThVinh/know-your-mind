@@ -29,26 +29,41 @@ function el(tag, attrs, children) {
   return node;
 }
 
-function renderModePicker() {
-  const modes = ["demo", "ddxplus", "noisy_or"];
-  const radios = modes.map((mode) =>
+// Data and kernel are independent axes -- one radio group each (mirrors the
+// kyh CLI's --ddxplus/--vinmec data flags and orthogonal --noisy-or kernel flag).
+function renderRadioGroup(name, values, defaultValue) {
+  return values.map((value) =>
     el("label", { class: "mode-option" }, [
       el(
         "input",
-        Object.assign({ type: "radio", name: "mode", value: mode }, mode === "demo" ? { checked: "checked" } : {}),
+        Object.assign(
+          { type: "radio", name, value },
+          value === defaultValue ? { checked: "checked" } : {}
+        ),
         []
       ),
-      ` ${mode}`,
+      ` ${value}`,
     ])
   );
+}
+
+function renderModePicker() {
+  const dataRadios = renderRadioGroup("data", ["demo", "ddxplus", "vinmec"], "demo");
+  const kernelRadios = renderRadioGroup("kernel", ["naive_bayes", "noisy_or"], "naive_bayes");
   const startBtn = el("button", { onclick: onStart }, ["Start"]);
-  return el("div", { class: "mode-picker" }, [...radios, startBtn]);
+  return el("div", { class: "mode-picker" }, [
+    el("div", { class: "mode-axis" }, ["Data: ", ...dataRadios]),
+    el("div", { class: "mode-axis" }, ["Kernel: ", ...kernelRadios]),
+    startBtn,
+  ]);
 }
 
 async function onStart() {
-  const chosen = document.querySelector('input[name="mode"]:checked');
-  const mode = chosen ? chosen.value : "demo";
-  state = await api("POST", "/api/sessions", { mode });
+  const dataChoice = document.querySelector('input[name="data"]:checked');
+  const kernelChoice = document.querySelector('input[name="kernel"]:checked');
+  const data = dataChoice ? dataChoice.value : "demo";
+  const kernel = kernelChoice ? kernelChoice.value : "naive_bayes";
+  state = await api("POST", "/api/sessions", { data, kernel });
   sessionId = state.session_id;
   render();
 }

@@ -3,11 +3,18 @@ import pytest
 from kyh_debug.sessions import SessionManager
 
 
-def test_create_unknown_mode_raises_keyerror() -> None:
+def test_create_unknown_data_raises_keyerror() -> None:
     manager = SessionManager()
 
     with pytest.raises(KeyError):
-        manager.create("not_a_real_mode")
+        manager.create("not_a_real_data", "naive_bayes")
+
+
+def test_create_unknown_kernel_raises_keyerror() -> None:
+    manager = SessionManager()
+
+    with pytest.raises(KeyError):
+        manager.create("demo", "not_a_real_kernel")
 
 
 def test_state_unknown_session_id_raises_keyerror() -> None:
@@ -20,9 +27,10 @@ def test_state_unknown_session_id_raises_keyerror() -> None:
 def test_create_demo_session_starts_with_a_question_and_no_undo() -> None:
     manager = SessionManager()
 
-    state = manager.create("demo")
+    state = manager.create("demo", "naive_bayes")
 
-    assert state["mode"] == "demo"
+    assert state["data"] == "demo"
+    assert state["kernel"] == "naive_bayes"
     assert state["answers"] == {}
     assert state["can_undo"] is False
     assert state["stopped"] is False
@@ -33,7 +41,7 @@ def test_create_demo_session_starts_with_a_question_and_no_undo() -> None:
 
 def test_answer_updates_state_and_enables_undo() -> None:
     manager = SessionManager()
-    state = manager.create("demo")
+    state = manager.create("demo", "naive_bayes")
     session_id = state["session_id"]
     attr_id = state["next_question"]["attribute_id"]
 
@@ -46,7 +54,7 @@ def test_answer_updates_state_and_enables_undo() -> None:
 
 def test_undo_reverts_the_last_answer() -> None:
     manager = SessionManager()
-    state = manager.create("demo")
+    state = manager.create("demo", "naive_bayes")
     session_id = state["session_id"]
     attr_id = state["next_question"]["attribute_id"]
     manager.answer(session_id, attr_id, "yes")
@@ -59,7 +67,7 @@ def test_undo_reverts_the_last_answer() -> None:
 
 def test_undo_with_no_prior_answer_is_a_no_op() -> None:
     manager = SessionManager()
-    state = manager.create("demo")
+    state = manager.create("demo", "naive_bayes")
     session_id = state["session_id"]
 
     reverted = manager.undo(session_id)
@@ -70,7 +78,7 @@ def test_undo_with_no_prior_answer_is_a_no_op() -> None:
 
 def test_candidate_cells_reports_counts_for_answered_attributes() -> None:
     manager = SessionManager()
-    state = manager.create("demo")
+    state = manager.create("demo", "naive_bayes")
     session_id = state["session_id"]
     attr_id = state["next_question"]["attribute_id"]
     manager.answer(session_id, attr_id, "yes")

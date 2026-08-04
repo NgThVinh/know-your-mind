@@ -54,7 +54,7 @@ def test_static_root_serves_index_html(running_server: int) -> None:
 def test_full_route_cycle(running_server: int) -> None:
     port = running_server
 
-    status, state = _post(port, "/api/sessions", {"mode": "demo"})
+    status, state = _post(port, "/api/sessions", {"data": "demo", "kernel": "naive_bayes"})
     assert status == 200
     session_id = state["session_id"]
     assert state["can_undo"] is False
@@ -87,8 +87,14 @@ def test_unknown_session_id_is_404(running_server: int) -> None:
     assert "error" in body
 
 
-def test_unknown_mode_is_400(running_server: int) -> None:
-    status, body = _post(running_server, "/api/sessions", {"mode": "not_real"})
+def test_unknown_data_is_400(running_server: int) -> None:
+    status, body = _post(running_server, "/api/sessions", {"data": "not_real"})
+    assert status == 400
+    assert "error" in body
+
+
+def test_missing_data_field_is_400(running_server: int) -> None:
+    status, body = _post(running_server, "/api/sessions", {})
     assert status == 400
     assert "error" in body
 

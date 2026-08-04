@@ -14,10 +14,13 @@ from kym.kernel.base import InferenceKernel
 from kym.kernel.likelihood import SoftLikelihood
 from kym.kernel.naive_bayes import NaiveBayesKernel
 from kym.storage.base import KnowledgeStore
+from kym.storage.memory import InMemoryStore
+from kym.storage.sqlite import SqliteStore
 from kym_kernels.noisy_or.config import NoisyORConfig
 from kym_kernels.noisy_or.kernel import NoisyORKernel
 
-Mode = Literal["demo", "ddxplus", "noisy_or"]
+DataSource = Literal["demo", "ddxplus"]
+KernelChoice = Literal["naive_bayes", "noisy_or"]
 
 
 @dataclass(frozen=True)
@@ -36,57 +39,55 @@ class SessionContext:
     prompts: dict[str, str]
 
 
-def build_context(mode: Mode) -> SessionContext:
-    """Build the store/kernel/engine/display-strings bundle for `mode`.
+def build_context(data: DataSource, kernel: KernelChoice = "naive_bayes") -> SessionContext:
+    """Build the store/kernel/engine/display-strings bundle for a (data, kernel) pair.
 
-    "demo": the curated 7-condition schema + NaiveBayesKernel (kyh_triage.schema).
-    "ddxplus": the real ingested DDXPlus store + NaiveBayesKernel.
-    "noisy_or": the same DDXPlus store, driven by the multi-disease NoisyORKernel
-    instead (docs/noisy-or-kernel-spec.md).
+    `data` picks the store and display strings only:
+      "demo":    the curated 7-condition schema (kyh_triage.schema).
+      "ddxplus": the real ingested DDXPlus store.
+      "vinmec":  the LLM-ingested Vietnamese Vinmec store.
+    `kernel` picks the inference kernel only, independently of `data`:
+      "naive_bayes": the default single-candidate NaiveBayesKernel.
+      "noisy_or":    the multi-disease NoisyORKernel (docs/noisy-or-kernel-spec.md).
 
-    `mode` names the store/kernel choice only -- independent of the CLI's
-    `--full` flag, which toggles the red-flag pre-screen and is orthogonal.
+    Both axes are independent of the CLI's `--full` flag, which toggles the
+    red-flag pre-screen and is orthogonal to store/kernel selection.
     """
-    if mode == "demo":
-        store = schema.build_triage_store()
-        kernel: InferenceKernel = triage.build_kernel(store)
-        engine = InferenceEngine(
-            store=store,
-            kernel=kernel,
-            gating=PreconditionGating(),
-            config=EngineConfig(max_questions=triage.MAX_QUESTIONS),
-        )
-        return SessionContext(
-            store=store,
-            kernel=kernel,
-            engine=engine,
-            names=schema.display_names(),
-            prompts=dict(schema.SYMPTOM_PROMPTS),
-        )
-
-    store = ddxplus.build_store()
-    kernel = _ddxplus_kernel(store, mode)
+    store, names, prompts, max_questions = _build_data(data)
+    inference_kernel = _build_kernel(store, kernel, data)
     engine = InferenceEngine(
         store=store,
-        kernel=kernel,
+        kernel=inference_kernel,
         gating=PreconditionGating(),
-        # Uncapped: the curated demo's MAX_QUESTIONS=15 tuning under-converges
-        # on DDXPlus's larger attribute space (verified empirically).
-        config=EngineConfig(max_questions=None),
+        config=EngineConfig(max_questions=max_questions),
     )
+    return SessionContext(
+        store=store, kernel=inference_kernel, engine=engine, names=names, prompts=prompts
+    )
+
+
+def _build_data(
+    data: DataSource,
+) -> tuple[KnowledgeStore, dict[str, str], dict[str, str], int | None]:
+    """Return (store, names, prompts, max_questions) for a data source -- no kernel."""
+    if data == "demo":
+        store: KnowledgeStore = schema.build_triage_store()
+        return store, schema.display_names(), dict(schema.SYMPTOM_PROMPTS), triage.MAX_QUESTIONS
+
+    store = ddxplus.build_store()
     evidences = ddxplus.load_evidences(
         ddxplus.fetch_file("release_evidences.json", ddxplus.default_cache_dir())
     )
-    return SessionContext(
-        store=store,
-        kernel=kernel,
-        engine=engine,
-        names={o.id: o.id for o in store.list_objects()},
-        prompts={code: meta.question_en for code, meta in evidences.items()},
-    )
+    names = {o.id: o.id for o in store.list_objects()}
+    prompts = {code: meta.question_en for code, meta in evidences.items()}
+    return store, names, prompts, None
 
 
-def _ddxplus_kernel(store: KnowledgeStore, mode: Mode) -> InferenceKernel:
-    if mode == "noisy_or":
+def _build_kernel(store: KnowledgeStore, kernel: KernelChoice, data: DataSource) -> InferenceKernel:
+    if kernel == "noisy_or":
         return NoisyORKernel(store=store, config=NoisyORConfig())
+    if data == "demo":
+        # The demo tunes NaiveBayes's confidence threshold for its 7 conditions.
+        assert isinstance(store, InMemoryStore)  # noqa: S101 -- demo always builds one
+        return triage.build_kernel(store)
     return NaiveBayesKernel(store=store, likelihood=SoftLikelihood(), config=NaiveBayesConfig())

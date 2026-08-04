@@ -146,7 +146,7 @@ def _run_ddxplus_prelude(
     prompts: dict[str, str],
 ) -> Session | None:
     """SEX question, then the common-symptom checklist -- both upfront, before
-    the belief-driven loop, for the --ddxplus/--noisy-or paths only."""
+    the belief-driven loop, for the DDXPlus data path only (any kernel)."""
     after_sex = _apply_sex(engine, session)
     if after_sex is None:
         return None
@@ -192,6 +192,7 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="include the emergency red-flag pre-screen before triage (skipped by default)",
     )
+    # Data axis: pick the store (mutually exclusive; default is the demo schema).
     store_group = parser.add_mutually_exclusive_group()
     store_group.add_argument(
         "--ddxplus",
@@ -246,11 +247,12 @@ def _run_triage_loop(
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
-    mode: context.Mode = "noisy_or" if args.noisy_or else "ddxplus" if args.ddxplus else "demo"
-    if mode != "demo":
+    data: context.DataSource = "ddxplus" if args.ddxplus else "demo"
+    kernel: context.KernelChoice = "noisy_or" if args.noisy_or else "naive_bayes"
+    if data != "demo":
         print(_CLEAR + _header())
-        print("\n Building store from real DDXPlus data (cached after first run)...")
-    ctx = context.build_context(mode)
+        print("\n Building store...")
+    ctx = context.build_context(data, kernel)
 
     # 1. Emergency pre-screen (with fat-finger confirmation) -- opt-in via --full.
     print(_CLEAR + _header())
@@ -261,14 +263,12 @@ def main(argv: list[str] | None = None) -> int:
 
     # 2. Belief-driven questioning with a live top-k.
     session = ctx.engine.start_session(SessionMode.GUESS)
-    if mode != "demo":
+    if data != "demo":
         session = _run_ddxplus_prelude(ctx.engine, session, ctx.store, ctx.prompts)
         if session is None:
             print("\n (ended)")
             return 0
-    return _run_triage_loop(
-        ctx.engine, session, ctx.names, ctx.prompts, use_margin_stop=args.ddxplus
-    )
+    return _run_triage_loop(ctx.engine, session, ctx.names, ctx.prompts, use_margin_stop=False)
 
 
 if __name__ == "__main__":

@@ -7,21 +7,23 @@ docs/superpowers/specs/2026-07-23-kyh-debug-web-design.md."""
 import threading
 import uuid
 from dataclasses import dataclass
-from typing import Any, cast
+from typing import Any, cast, get_args
 
 from kyh_debug.gating_explain import explain_gating
-from kyh_triage.context import Mode, SessionContext, build_context
+from kyh_triage.context import DataSource, KernelChoice, SessionContext, build_context
 from kym.debug.debugger import Debugger
 from kym.engine.session import Session
 from kym.model.enums import SessionMode
 
 _RANKED_LIMIT = 10
-_VALID_MODES: frozenset[str] = frozenset({"demo", "ddxplus", "noisy_or"})
+_VALID_DATA: frozenset[str] = frozenset(get_args(DataSource))
+_VALID_KERNELS: frozenset[str] = frozenset(get_args(KernelChoice))
 
 
 @dataclass
 class _SessionRecord:
-    mode: str
+    data: str
+    kernel: str
     context: SessionContext
     debugger: Debugger
     history: list[Session]
@@ -32,16 +34,18 @@ class SessionManager:
         self._lock = threading.Lock()
         self._records: dict[str, _SessionRecord] = {}
 
-    def create(self, mode: str) -> dict[str, Any]:
-        if mode not in _VALID_MODES:
-            raise KeyError(mode)
-        ctx = build_context(cast(Mode, mode))
+    def create(self, data: str, kernel: str) -> dict[str, Any]:
+        if data not in _VALID_DATA:
+            raise KeyError(data)
+        if kernel not in _VALID_KERNELS:
+            raise KeyError(kernel)
+        ctx = build_context(cast(DataSource, data), cast(KernelChoice, kernel))
         session = ctx.engine.start_session(SessionMode.GUESS)
         debugger = Debugger(store=ctx.store, kernel=ctx.kernel, engine=ctx.engine)
         with self._lock:
             session_id = uuid.uuid4().hex
             self._records[session_id] = _SessionRecord(
-                mode=mode, context=ctx, debugger=debugger, history=[session]
+                data=data, kernel=kernel, context=ctx, debugger=debugger, history=[session]
             )
         return self.state(session_id)
 
@@ -106,7 +110,8 @@ def _build_state(session_id: str, record: _SessionRecord) -> dict[str, Any]:
 
     return {
         "session_id": session_id,
-        "mode": record.mode,
+        "data": record.data,
+        "kernel": record.kernel,
         "answers": dict(session.answers),
         "asked": sorted(session.asked),
         "stopped": stopped,

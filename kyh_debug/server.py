@@ -57,11 +57,11 @@ class DebugRequestHandler(BaseHTTPRequestHandler):
             body = self._read_json()
             if body is None:
                 return
-            mode = body.get("mode")
-            if not isinstance(mode, str):
-                self._error(400, "missing required field: mode")
+            data, kernel = body.get("data"), body.get("kernel", "naive_bayes")
+            if not isinstance(data, str) or not isinstance(kernel, str):
+                self._error(400, "missing required field: data/kernel")
                 return
-            self._handle(lambda: _manager.create(mode), not_found_status=400)
+            self._handle(lambda: _manager.create(data, kernel), not_found_status=400)
             return
 
         match = _ANSWER_RE.match(self.path)
